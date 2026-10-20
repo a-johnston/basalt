@@ -9,8 +9,8 @@ The current version. The engine refuses version 1 files and names
 [tools/migrations/basalt_v1_to_v2.py](../tools/migrations/README.md), which writes a version 2 file from a version 1 file without a
 download or any re-quantizing.
 
-- **Contains:** `meta`, `tokenizer/*`, `dense`, `dense.index`, `experts`, `experts.layout`, `gguf`, `mtp/*`, `hc8`,
-  `dspark/gguf`, `vision/*`.
+- **Contains:** `meta`, `tokenizer/*`, `dense`, `dense.index`, `experts`, `experts.layout`, `experts.hadamard`, `gguf`,
+  `mtp/*`, `hc8`, `dspark/gguf`, `vision/*`.
 - **Added `hc8`, now required:** the int8 copies of the hyper-connection matrices the decode reads, so a
   start reads them as they are and skips reading and quantizing the BF16 matrices.
 - **Removed `profile`:** the expert profile decides which experts start in VRAM. It is placement policy that improves
@@ -35,6 +35,9 @@ download or any re-quantizing.
   (type 43: one E8M0 scale, then 32 E4M3 codes per 32 values, as Unsloth's standalone table stores it), with the
   geometry in `meta.engram` (`type_id`, `row_values`, `row_bytes`). An engine from before the wider set refuses an
   unknown `type_id`.
+- **Added `experts.hadamard`, optional, no version change:** a pack whose experts are Hadamard-folded (`prism.hadamard`
+  metadata) names the block, the sign vectors and each layer's folded roles in it, and its `experts.layout` header says
+  `hadamard` after the totals. The engine refuses either one without the other.
 - **Added `dspark/gguf`, optional, no version change:** a DeepSeek pack's DSpark drafter. The engine ignores sections it
   does not name, so an engine from before it runs such a pack plain, and a pack without it runs plain on any engine.
 - **Trimmed `meta`:** no `sampling` (the server reads the GGUF metadata's `general.sampling.*` keys), no `profile` or
