@@ -330,7 +330,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     }
     if (dense_pack) o.pcie_frac = 0.0;   // no experts to share over the link
     if (o.pcie_frac < 0.0) {
-        const double base = 0.55;
+        const double base = pcie_base_share();
         std::string bursts;
         const double bw = basalt::core::probe_h2d_gbps(&bursts);
         main_link_gbps = bw;
