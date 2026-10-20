@@ -157,8 +157,11 @@ public:
     bool launch(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
                 std::string& err, float* out = nullptr);
     /// `launch` for a model that states its own layout: the entries i with kind[i] == 2 of `layer`, whose blobs the layout describes.
+    /// `gu_block` > 0: the gate/up are Hadamard-folded, so x is rotated in blocks of it (device signs `gu_signs`) as it is
+    /// quantized.
     bool launch_layout(int64_t layer, const kernels::NativeExpertLayout& L, const float* x, const int32_t* ids, int64_t n_tok,
-                       int64_t k, const int32_t* kind, std::string& err, float* out);
+                       int64_t k, const int32_t* kind, std::string& err, float* out, int gu_block = 0,
+                       const float* gu_signs = nullptr);
     /// Waits for the launched share and writes its rows into `out` (row i = entry i, n_embd floats).
     bool finish(float* out, std::string& err);
 

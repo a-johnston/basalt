@@ -101,6 +101,8 @@ struct Prefill::Impl {
     cudaStream_t dq_s = nullptr;
     cudaEvent_t dq_done[DQ] = {}, dq_free[DQ] = {};
     bool dq_live = false;
+    // Per-layer device sign vectors, resolved before prompt execution.
+    std::vector<const float*> had_sx, had_sh;
     uint8_t* stage_dev[RING_MAX] = {};
     int ring = STAGE;                        // the slots of this layout's ring (ring_slots)
     std::unique_ptr<Stager> stager;          // the unpinned experts' host copies

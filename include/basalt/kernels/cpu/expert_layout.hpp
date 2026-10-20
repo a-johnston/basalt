@@ -65,8 +65,11 @@ const ExpertLayout& expert_layout();
 /// `layer gu_type d_type offset blob_bytes`, from v7 then `up_type`; further columns are ignored).  A newer version is
 /// refused.
 /// `n_embd` / `n_ff` / `swiglu_limit`: the model's expert geometry.
+/// `hadamard`: the `experts.hadamard` section's text (hadamard.hpp), empty when the model has none.  The layout's
+/// header says `hadamard` after its totals exactly when the model has one, so folded experts never run unrotated.
 bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t n_expert, std::string& err,
-                             int64_t n_embd, int64_t n_ff, float swiglu_limit = 0.f);
+                             int64_t n_embd, int64_t n_ff, float swiglu_limit = 0.f,
+                             const std::string& hadamard = std::string());
 /// The layout of a model with no routed experts (a dense model): `n_layers` layers, no expert, every blob 0 bytes, nothing native.
 void expert_layout_none(int64_t n_layers);
 /// The newest layout version this engine reads.
