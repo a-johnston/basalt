@@ -14,6 +14,7 @@ Each model has one page for what it computes in and what each rounding costs. Th
   routing flags.
 - [Inkling 2 Mini](inkling2.md): weights, stages, the attention caches and quality against its reference (the release with
   its experts dequantized to BF16, not a true BF16 model).
+- [Inkling 2 Mini, GGUF and EXL3 packs (`inkling2x`)](inkling2x.md): the EXL3 and IQ3_XXS packs' roundings and quality against the BF16 reference.
 - [Gemma 4](gemma4.md): weights, stages, the attention caches, quality against its BF16 reference (the CPU experts included).
 - [ERNIE-5.5-Flash](ernie55.md): weights, stages, the HCA/MLA-DSA attention caches, drafting and the lossy routing flags.
 - [GLM-5.3-Flash](../models/glm-5-3-flash.md): what it computes in and what each rounding costs, in its guide rather than a page of
