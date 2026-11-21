@@ -50,7 +50,7 @@ The NVFP4 pack: [Hy4-flash packs](model-file/hy4-flash.md#hy4-flash-nvfp4-pack).
 
 ## Inkling 2 Mini pack
 
-[Inkling 2 Mini pack](model-file/inkling2.md).
+[Inkling 2 Mini pack](model-file/inkling2.md). The `inkling2x` packs from a GGUF and from an EXL3 checkpoint are on the same page.
 
 ## Gemma 4 pack
 

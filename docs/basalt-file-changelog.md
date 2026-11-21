@@ -25,6 +25,9 @@ download or any re-quantizing.
 - **EXL3 n-gram row types, no version change:** `per_layer_token_embd.weight` of type `180 + K` (K = 1 to 8, `2 + 20K`
   bytes per 160-value row) with `per_layer_token_embd.head_bias` (F16, 160 x 16) beside it
   ([model file](model-file/qwen38-flash-next.md#flash-next-exl3-pack)). An engine from before them refuses the table by type.
+- **`experts.layout` v8, no version change:** one row per expert, `layer expert gu_type d_type offset blob_bytes` under an
+  `# experts v8` header, for a mixed-rate quant whose experts of one layer differ in bitrate (Inkling 2 from a SAGE REXL3
+  checkpoint). The Inkling 2 EXL3 converter writes v8; the GGUF path is unchanged. Reading v8 requires engine support.
 - **Tensor type 45, `NVFP4_PLANES`, no version change:** NVFP4 as a code plane and 128 x 4-tiled UE4M3 scales (the TMA
   layout; [model file](model-file/qwen38-27b.md#nvfp4_planes-tensor-type-45)), the FP32 scale a separate `<name>.scale`. The Qwen3.8-27B
   pack's MLP and head use it; the engine refuses that pack's older ggml-block form.
