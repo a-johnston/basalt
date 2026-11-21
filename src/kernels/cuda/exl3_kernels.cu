@@ -491,6 +491,12 @@ __global__ void __launch_bounds__(32 * NWARP) exl3_rows_kernel(RowsArgs a) {
     exl3_rows_stage<K2, NWARP>(a, blockIdx.x, blockIdx.y, part);
 }
 
+template<int NWARP>
+__global__ void __launch_bounds__(32 * NWARP, 3) exl3_rows_all_kernel(RowsArgs a) {
+    __shared__ float part[NWARP][8][16];
+    exl3_rows_stage<0, NWARP>(a, blockIdx.x, blockIdx.y, part);
+}
+
 // One 128 x 128 block (input block kb, output block nb) of matrix M in the original basis: all the tile's 128 rows in
 // shared memory at once, a row's 129 floats apart so a warp's lanes, which take neighbouring rows, fall in different
 // banks.  Four passes, each with every thread busy: the 64 trellis tiles decoded with the inputs' stage of 1; the
@@ -641,8 +647,9 @@ void set_smem() {
 template<int NWARP>
 void launch_rows_w(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a) {
     switch (k2) {
+        case 0: launch_pdl(exl3_rows_all_kernel<NWARP>, grid, dim3(32 * NWARP), 0, s, a); break;
 #define X(K2) case K2: launch_pdl(exl3_rows_kernel<K2, NWARP>, grid, dim3(32 * NWARP), 0, s, a); break;
-        X(0) EXL3_RATES(X)
+        EXL3_RATES(X)
 #undef X
         default: basalt::log::error("basalt", "exl3_expert_grouped: bitrate %d/2", k2); std::exit(1);
     }
