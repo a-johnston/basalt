@@ -492,7 +492,7 @@ __global__ void __launch_bounds__(32 * NWARP) exl3_rows_kernel(RowsArgs a) {
 }
 
 template<int NWARP>
-__global__ void __launch_bounds__(32 * NWARP, 3) exl3_rows_all_kernel(RowsArgs a) {
+__global__ void __launch_bounds__(32 * NWARP, 4) exl3_rows_all_kernel(RowsArgs a) {
     __shared__ float part[NWARP][8][16];
     exl3_rows_stage<0, NWARP>(a, blockIdx.x, blockIdx.y, part);
 }
