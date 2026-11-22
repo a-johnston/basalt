@@ -41,8 +41,9 @@ download or any re-quantizing.
 - **Added `experts.hadamard`, optional, no version change:** a pack whose experts are Hadamard-folded (`prism.hadamard`
   metadata) names the block, the sign vectors and each layer's folded roles in it, and its `experts.layout` header says
   `hadamard` after the totals. The engine refuses either one without the other.
-- **Added `dspark/gguf`, optional, no version change:** a DeepSeek pack's DSpark drafter. The engine ignores sections it
-  does not name, so an engine from before it runs such a pack plain, and a pack without it runs plain on any engine.
+- **Added `dspark/gguf`, optional, no version change:** a DeepSeek pack's DSpark drafter, and an Inkling 2 pack's (GGUF-named
+  tensors that `meta.dspark.tensors` locates). The engine ignores sections it does not name, so an engine from before it runs
+  such a pack plain, and a pack without it runs plain on any engine.
 - **Trimmed `meta`:** no `sampling` (the server reads the GGUF metadata's `general.sampling.*` keys), no `profile` or
   `hc8` records and no converter revision, provenance that changed whenever a section was replaced.
 
