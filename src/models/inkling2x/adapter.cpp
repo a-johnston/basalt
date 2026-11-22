@@ -3,6 +3,7 @@
 #include "models/inkling2x/adapter.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/models/inkling2x/kernels.hpp"
 #include "models/inkling2x/meta.hpp"
 #include "models/inkling2x/model.hpp"
 
@@ -34,7 +35,7 @@ public:
     }
 
     PreTokenizer pretokenizer() const override { return {"inkling2", pretok_o200k}; }
-    int max_slots() const override { return 1; }
+    int max_slots() const override { return kernels::kMaxMembers; }   // one row each of a batch window
     program::GpuModes gpu_modes() const override { return {0, 0, 0}; }   // one card
     const char* model_name(const core::Json&) const override { return "Inkling 2 Mini"; }
 
