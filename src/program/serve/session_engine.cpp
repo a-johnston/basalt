@@ -573,7 +573,8 @@ public:
 
     /// The pool every chain's checkpoints share (page-locked host blocks, their pages written: what --checkpoint-pool-mib
     /// fits and the RAM left for the load) and the device buffer a save is snapshotted into, held before the models' RAM
-    /// and VRAM tiers are sized so they plan beside them.  False when the device or the asked pool fails the load.
+    /// and VRAM tiers are sized. The main card's buffer is taken only where it leaves the VRAM floor free: without it a
+    /// save copies out at once. False when the device or the asked pool fails the load.
     bool reserve_checkpoints() {
         if (o.prompt_cache <= 0) return true;
         const size_t bytes = session().running_bytes();
@@ -618,7 +619,13 @@ public:
             basalt::log::info("basalt serve", "checkpoint pool: %zu checkpoints of %.1f MiB and one for a save, %.0f MiB page-locked",
                               check_pool, (double) bytes / 1048576.0, (double) pinned / 1048576.0);
         }
-        if (std::string e; !ckd.reserve(bytes, e)) basalt::log::warn("basalt serve", "deferred checkpoint copy off: %s", e.c_str());
+        size_t free_b = 0, total_b = 0;
+        cudaMemGetInfo(&free_b, &total_b);
+        if (free_b < bytes + ((size_t) vram_floor_mib() << 20))
+            basalt::log::info("basalt serve", "checkpoints copy out at once: a %zu MiB buffer to defer them would leave less than "
+                              "%d MiB of VRAM free", bytes >> 20, vram_floor_mib());
+        else if (std::string e; !ckd.reserve(bytes, e))
+            basalt::log::warn("basalt serve", "deferred checkpoint copy off: %s", e.c_str());
         basalt::core::RunningState rs;   // a split model's second card keeps a spare of its own part
         if (session().running_state(0, false, rs).ok() && !rs.peer_regions.empty()) {
             const basalt::core::OnDevice on(rs.peer_device);
