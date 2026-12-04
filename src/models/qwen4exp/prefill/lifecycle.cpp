@@ -94,8 +94,9 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         m.had_sh.assign(m.had_sx.size(), nullptr);
         for (size_t l = 0; l < m.had_sx.size(); ++l) {
             const auto& f = lay.fmt[l];
-            if ((f.had_gu || f.had_d) && (f.n_embd != N || f.n_ff != 640)) {
-                err = "prefill: layer " + std::to_string(l) + "'s folded experts are not " + std::to_string(N) + " x 640";
+            if ((f.had_gu || f.had_d) && (f.n_embd != N || f.n_ff != FF)) {
+                err = "prefill: layer " + std::to_string(l) + "'s folded experts are not " + std::to_string(N) +
+                      " x " + std::to_string(FF);
                 return false;
             }
             m.had_sx[l] = basalt::kernels::native_expert_gu_signs(f);

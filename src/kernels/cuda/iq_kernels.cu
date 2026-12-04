@@ -3551,10 +3551,7 @@ int mmvq_mma_sms() {
 // more than it saved there, while the grouped expert kernels gain (bitwise the same either way).
 constexpr bool g_stage_grid_mmvq = false;
 
-// Q8_0 at five to eight columns takes two rows a warp (row_dot_rows: the same bits, each column's activation words read
-// once for both rows): Inkling 2's 8-row draft block and its 6- and 8-row verify windows are about 4% faster (a 6-row
-// window 13.62 -> 13.16 ms, an 8-row one 16.55 -> 16.00, RTX 5080 at 360 W).  Four rows a warp, or two at fewer
-// columns, were slower there: fewer warps keep fewer of the weights' loads in flight.
+// On wider Q8_0 windows, a warp reuses each column's activation words across two weight rows.
 template<int TY, int NC> inline constexpr int kRowsPerWarp = (TY == 8 && NC >= 6) ? 2 : 1;
 
 template<int TY>

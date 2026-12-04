@@ -3,6 +3,7 @@
 // everything here runs on any CPU; the AVX2 / AVX-512 kernels are in their own translation units.
 #include "basalt/kernels/cpu/tq_cpu.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
+#include "basalt/platform/compiler.hpp"
 
 #include "tq_states.hpp"
 #include "basalt/ggml/ggml_common_tq.h"
@@ -249,11 +250,11 @@ ActSet& unpack_all(const void* const* act, int n, int nt) {
 
 void rows_on(TqIsa isa, int type, const uint8_t* w, size_t row_bytes, int n, const tq_detail::TqAct* const* a, int nt,
              float* const* out, int r0, int r1) {
-    switch (isa) {
-        case TqIsa::avx512: tq_detail::tq_rows_avx512(type, w, row_bytes, n, a, nt, out, r0, r1); break;
-        case TqIsa::avx2: tq_detail::tq_rows_avx2(type, w, row_bytes, n, a, nt, out, r0, r1); break;
-        default: tq_detail::tq_rows_scalar(type, w, row_bytes, n, a, nt, out, r0, r1); break;
+    if constexpr (!platform::kArm64) {
+        if (isa == TqIsa::avx512) return tq_detail::tq_rows_avx512(type, w, row_bytes, n, a, nt, out, r0, r1);
+        if (isa == TqIsa::avx2) return tq_detail::tq_rows_avx2(type, w, row_bytes, n, a, nt, out, r0, r1);
     }
+    tq_detail::tq_rows_scalar(type, w, row_bytes, n, a, nt, out, r0, r1);
 }
 
 }  // namespace

@@ -87,7 +87,7 @@ struct NativeExpertLayout {
     float gate_softcap = 0.0f, up_softcap = 0.0f;
     /// The gated activation is GELU in its tanh form, h = gelu_tanh(g) up, instead of SiLU (not with the limit or the caps).
     bool gelu = false;
-    // > 0: the gated unit is situ instead of SwiGLU (Inkling 2): situ_beta * tanh(g / situ_beta) * sigmoid(g) times
+    // > 0: the gated unit is situ instead of SwiGLU: situ_beta * tanh(g / situ_beta) * sigmoid(g) times
     // situ_up * tanh(u / situ_up) (or u when situ_up is 0). Not with swiglu_limit or a Hadamard fold.
     float situ_beta = 0.0f, situ_up = 0.0f;
     // APR (prism.hadamard): the down weights are Hadamard-folded, so native_expert_grouped rotates h before

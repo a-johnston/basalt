@@ -1,6 +1,7 @@
 // src/core/peer_experts.cpp - see include/basalt/core/peer_experts.hpp.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/load_progress.hpp"
+#include "basalt/core/on_device.hpp"
 #include "basalt/core/peer_experts.hpp"
 
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
@@ -359,6 +360,7 @@ bool PeerExperts::launch(int64_t layer, const float* x, const int32_t* ids, int6
         return false;
     }
     const auto& f = lay.fmt[(size_t) layer];
+    const OnDevice on(f.had_gu || f.had_d ? device_ : -1);
     return launch_layout(layer, basalt::kernels::native_expert_layout(f), x, ids, n_tok, k, kind, err, out,
                          f.had_gu ? f.had_block : 0, basalt::kernels::native_expert_gu_signs(f));
 }

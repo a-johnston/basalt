@@ -191,7 +191,7 @@ class Inkling2Exl3Test(unittest.TestCase):
             self.assertLess(np.abs(got - w).max(), np.abs(w).max() / 127 * 0.51 + 1e-6, name)
 
     def test_refusals(self):
-        for kw, what in ((dict(gate_up_differ=True), "gate is"), (dict(bad_mul1=True), "only mul1"),
+        for kw, what in ((dict(gate_up_differ=True), "gate is"), (dict(bad_mul1=True), "the mul1 codebook"),
                          (dict(drop="model.llm.unembed.mul1"), "has no model.llm.unembed.mul1"),
                          (dict(drop="model.llm.layers.0.attn.wq_du"), "has no model.llm.layers.0.attn.wq_du")):
             with self.subTest(what=what):
