@@ -92,7 +92,7 @@ public:
     // the turn boundary the prompt cache cuts at is the user's (<|message_user|>), which opens no reply. One
     // <|unused_200054|> after <|content_image|> stands for a picture.
     model::TokenNames token_names() const override {
-        return {{"<|content_model_end_sampling|>"}, "<|message_user|>", "<|unused_200054|>", "", ""};
+        return {{"<|content_model_end_sampling|>"}, "<|message_user|>", "<|unused_200054|>", "", "", ""};
     }
 
 private:
