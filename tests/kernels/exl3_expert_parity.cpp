@@ -238,7 +238,7 @@ int gpu_parity(int k2, cudaStream_t s) {
     cpu::NativeFmt f;
     std::string err;
     if (!cpu::native_fmt(cpu::kExl3TypeBase + k2, cpu::kExl3TypeBase + k2, H, FF, f, err)) return 1;
-    if (!k::native_expert_supported(f.gu_type, f.d_type, H, FF)) { std::printf("  gpu: %.1f bpw not supported\n", k2 / 2.0); return 1; }
+    if (!k::exl3_expert_supported(f.gu_type, f.d_type, H, FF)) { std::printf("  gpu: %.1f bpw not supported\n", k2 / 2.0); return 1; }
     int failures = 0;
     std::mt19937 rng(200 + (unsigned) k2);
     std::vector<uint8_t> blob[2] = {std::vector<uint8_t>(f.bytes), std::vector<uint8_t>(f.bytes)};
