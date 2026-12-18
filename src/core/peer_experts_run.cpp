@@ -148,8 +148,8 @@ bool PeerExperts::launch_stq_v8(int64_t layer, int64_t cap, void* h_meta, const 
                                 const std::vector<int32_t>& experts, int groups, int rows, cudaStream_t s,
                                 std::string& err, float* out_override) {
     if (groups <= 0 || rows <= 0) return true;
-    if (armed_L_.gelu) {
-        err = "peer experts: STQ/EXL3 peer dispatch does not support GELU";
+    if (armed_L_.gelu || armed_L_.relu2_cap > 0.f) {
+        err = "peer experts: STQ/EXL3 peer dispatch does not support GELU or gateless experts";
         return false;
     }
     if (groups > cap || (int) experts.size() != groups) {

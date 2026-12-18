@@ -49,12 +49,36 @@ void launch_rows_w(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a) {
     }
 }
 
-void launch_rows(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a) {
+template<int NWARP>
+void launch_rows_i8_w(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a) {
+    switch (k2) {
+#define X(K2) case K2: launch_pdl(exl3_rows_kernel<K2, 0, NWARP, 16, true>, grid, dim3(32 * NWARP), 0, s, a); break;
+        EXL3_RATES(X)
+#undef X
+        default: basalt::log::error("basalt", "exl3_expert_grouped: bitrate %d/2", k2); std::exit(1);
+    }
+}
+
+void launch_rows(int k2, bool i8, dim3 grid, cudaStream_t s, const RowsArgs& a) {
     const int nb = a.n_in / kHad;
+    if (i8) {
+        if (nb % 5 == 0) launch_rows_i8_w<5>(k2, grid, s, a);
+        else if (nb % 8 == 0) launch_rows_i8_w<8>(k2, grid, s, a);
+        else if (nb == 6) launch_rows_i8_w<6>(k2, grid, s, a);
+        else launch_rows_i8_w<8>(k2, grid, s, a);
+        return;
+    }
     if (nb % 5 == 0) launch_rows_w<5>(k2, grid, s, a);
     else if (nb % 8 == 0) launch_rows_w<8>(k2, grid, s, a);
     else if (nb == 6) launch_rows_w<6>(k2, grid, s, a);
     else launch_rows_w<8>(k2, grid, s, a);
+}
+
+// the rows of a matrix of `type`: PAIR1, EXL3-INT8 or mul1
+void launch_rows_of(int type, dim3 grid, cudaStream_t s, const RowsArgs& a) {
+    if (cpu::stq_pair_supported(type))
+        launch_pair_rate(cpu::stq_pair_n(type), cpu::stq_pair_window(type), grid, s, a);
+    else launch_rows(cpu::exl3_k2(type), cpu::exl3_int8(type), grid, s, a);
 }
 
 int pair_v8_warps(int n_in) {
@@ -228,6 +252,10 @@ void dequant_matrices(int type, DqArgs& a, int nm, cudaStream_t s) {
         exl3_dequant_pair_kernel<<<(unsigned) base, kDqT, 0, s>>>(a, p);
         check("exl3 dequantizer");
         return;
+    }
+    if (cpu::exl3_int8(type)) {
+        basalt::log::error("basalt", "exl3 dequantizer: type %d", type);
+        std::exit(1);
     }
     switch (cpu::exl3_k2(type)) {
 #define X(K2)                                                                                 \

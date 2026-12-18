@@ -111,6 +111,8 @@ __device__ __forceinline__ void exl3_in_item(const unsigned long long* __restric
 
 // One 128-value item of the middle stage: entry e, block b of n_ff: h = H (suh_d * silu(g) * u), split, with
 // g = H (gate inner) * svh_g and u = H (up inner) * svh_u; swiglu_limit caps g and clamps u when positive.
+// When relu2_cap = c > 0, a gateless expert ([up | down | suh_u svh_u suh_d svh_d], its up the only matrix of gu):
+// h = H (suh_d * relu(c tanh(u / c))^2), u = H (up inner) * svh_u.
 __device__ __forceinline__ void exl3_mid_item(const unsigned long long* __restrict__ grp_ptr,
                                               const float* __restrict__ gu, ActRef ha, size_t vec_off,
                                               const uint32_t* __restrict__ grp_vec_off, int n_embd, int n_ff, long long cap,
@@ -118,7 +120,7 @@ __device__ __forceinline__ void exl3_mid_item(const unsigned long long* __restri
                                               const int32_t* __restrict__ ent_expert_ids,
                                               const int32_t* __restrict__ ent_dst, int e, int g, int b, unsigned tx,
                                               float* sm, float* smax, bool active, float gate_softcap = 0.f,
-                                              float up_softcap = 0.f) {
+                                              float up_softcap = 0.f, float relu2_cap = 0.f) {
     const int half = (int) (tx >> 7), t128 = (int) (tx & 127u), i = b * kHad + t128;
     float* smh = sm + half * 128;
     bool ok = active;
@@ -132,6 +134,14 @@ __device__ __forceinline__ void exl3_mid_item(const unsigned long long* __restri
         }
     }
     const __half* vec = ok ? (const __half*) (grp_ptr[g] + vo) : nullptr;
+    if (relu2_cap > 0.f) {
+        const float u = ok ? fwht128(gu[(size_t) e * n_ff + i], smh, t128) * __half2float(vec[n_embd + i])
+                           : fwht128(0.f, smh, t128);
+        const float v = fmaxf(relu2_cap * tanhf(u / relu2_cap), 0.f);
+        const float hv = fwht128(ok ? v * v * __half2float(vec[n_embd + n_ff + i]) : 0.f, smh, t128);
+        split128(hv, smax, ha, (size_t) e, n_ff, b, tx, half, ok);
+        return;
+    }
     float gv, uv;
     if (ok) {
         gv = fwht128(gu[(size_t) e * n_ff + i], smh, t128) * __half2float(vec[n_embd + i]);
@@ -163,7 +173,8 @@ __device__ __forceinline__ void exl3_out_item(const unsigned long long* __restri
                                               const uint32_t* __restrict__ grp_vec_off, int n_embd, int n_ff, int e, int g,
                                               int b, unsigned tx, float* sm, bool active,
                                               const Exl3ExpertDesc* __restrict__ descs = nullptr,
-                                              const int32_t* __restrict__ ent_expert_ids = nullptr) {
+                                              const int32_t* __restrict__ ent_expert_ids = nullptr,
+                                              int svh_off = -1) {
     const int half = (int) (tx >> 7), t128 = (int) (tx & 127u), i = b * kHad + t128;
     float* smh = sm + half * 128;
     float v = 0.f;
@@ -180,7 +191,7 @@ __device__ __forceinline__ void exl3_out_item(const unsigned long long* __restri
             }
         }
         if (active) {
-            svh = (const __half*) (grp_ptr[g] + vo) + 2 * (n_embd + n_ff) + n_ff;
+            svh = (const __half*) (grp_ptr[g] + vo) + (svh_off >= 0 ? svh_off : (2 * (n_embd + n_ff) + n_ff));
             v = dn[(size_t) e * n_embd + i];
         }
     }

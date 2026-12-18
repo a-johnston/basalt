@@ -352,7 +352,10 @@ void native_expert_gateless(NativeExpertLayout& L, float cap) {
     L.relu2_cap = cap;
     L.up_off = 0;
     L.down_off = (size_t) L.n_ff * L.up_row;
-    L.bytes = L.down_off + (size_t) L.n_embd * L.d_row + cpu::native_scale_bytes(L.gu_type, L.d_type);
+    // EXL3 (mul1 or EXL3-INT8): the blob ends in suh_u svh_u suh_d svh_d
+    const size_t tail = cpu::exl3_supported(L.gu_type) ? cpu::exl3_vec_bytes_gateless(L.n_embd, L.n_ff)
+                                                       : cpu::native_scale_bytes(L.gu_type, L.d_type);
+    L.bytes = L.down_off + (size_t) L.n_embd * L.d_row + tail;
 }
 
 uint64_t native_expert_stride(int type, uint64_t blob) {
@@ -729,7 +732,9 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
                            int64_t cap_entries, const void* x_q8_1, void* scratch, float* out, void* stream,
                            int64_t grid_groups) {
     if (exl3_family(L.gu_type)) {   // x_q8_1 holds the tokens' float rows (native_expert_act_rows)
-        if (L.gelu || L.gate_softcap > 0.0f || L.up_softcap > 0.0f || L.relu2_cap > 0.0f) {
+        // the gateless form is EXL3's (mul1 or EXL3-INT8), not PAIR1's
+        if (L.gelu || L.gate_softcap > 0.0f || L.up_softcap > 0.0f ||
+            (L.relu2_cap > 0.0f && !cpu::exl3_supported(L.gu_type))) {
             basalt::log::error("basalt", "native_expert_grouped: EXL3 type %d has no GELU gate, softcap or gateless form",
                                L.gu_type);
             std::exit(1);

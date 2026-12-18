@@ -89,9 +89,17 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
                            (long long) cap_groups);
         std::exit(1);
     }
+    // a gateless expert (native_expert_gateless; mul1 or EXL3-INT8): [up | down | suh_u svh_u suh_d svh_d], one matrix
+    // in, the squared ReLU in the middle
+    const bool gateless = L.relu2_cap > 0.0f;
+    if (gateless && (!cpu::exl3_supported(L.gu_type) || swiglu_limit > 0.0f || gate_softcap > 0.0f || up_softcap > 0.0f)) {
+        basalt::log::error("basalt", "exl3_expert_grouped: a gateless expert of type %d%s", L.gu_type,
+                           (swiglu_limit > 0.0f || gate_softcap > 0.0f || up_softcap > 0.0f) ? " with a SwiGLU limit" : "");
+        std::exit(1);
+    }
     load_modules();
     cudaStream_t s = (cudaStream_t) stream;
-    const int ne = (int) L.n_embd, nf = (int) L.n_ff;
+    const int ne = (int) L.n_embd, nf = (int) L.n_ff, n_mat = gateless ? 1 : 2;
     const size_t c = (size_t) cap_entries, f = sizeof(float);
     uint8_t* p = (uint8_t*) scratch;
     auto split = [&](size_t rows, int n) {
@@ -109,26 +117,24 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
     p += al256(2 * c * (size_t) nf * f);
     const ActRef ha = split(c, nf);
     float* dn = (float*) p;
-    const size_t vec_off = L.bytes - cpu::exl3_vec_bytes(ne, nf);
+    const size_t vec_off = L.bytes - (gateless ? cpu::exl3_vec_bytes_gateless(ne, nf) : cpu::exl3_vec_bytes(ne, nf));
+    const int svh_off = (gateless ? (ne + nf) : 2 * (ne + nf)) + nf;
     const unsigned gy = (unsigned) ((grid_groups <= 0 || grid_groups > cap_groups) ? cap_groups : grid_groups);
     const unsigned ce = (unsigned) cap_entries;
 
-    exl3_in_kernel<<<dim3((unsigned) (2 * ne / kHad), ce), kHad, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, x, xa, vec_off,
-                                                                       nullptr, ne, nf, (long long) cap_entries);
+    exl3_in_kernel<<<dim3((unsigned) (n_mat * ne / kHad), ce), kHad, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, x, xa,
+                                                                           vec_off, nullptr, ne, nf, (long long) cap_entries);
     PdlScope pdl(true);   // the four after the first start early (the plan and the weights predate the call)
-    RowsArgs a{grp_ptr, grp_start, n_groups, xa, gu, 0, L.up_off, (long long) cap_entries, 2, ne, nf};
-    if (cpu::stq_pair_supported(L.gu_type))
-        launch_pair_rate(cpu::stq_pair_n(L.gu_type), cpu::stq_pair_window(L.gu_type), dim3((unsigned) (2 * nf / 16), gy), s, a);
-    else launch_rows(cpu::exl3_k2(L.gu_type), dim3((unsigned) (2 * nf / 16), gy), s, a);
+    RowsArgs a{grp_ptr, grp_start, n_groups, xa, gu, gateless ? L.up_off : 0, gateless ? 0 : L.up_off,
+               (long long) cap_entries, n_mat, ne, nf};
+    launch_rows_of(L.gu_type, dim3((unsigned) (n_mat * nf / 16), gy), s, a);
     launch_pdl(exl3_mid_kernel, dim3((unsigned) (nf / kHad), ce), dim3(kHad), 0, s, grp_ptr, grp_start, n_groups,
                (const float*) gu, ha, vec_off, (const uint32_t*) nullptr, ne, nf, (long long) cap_entries, swiglu_limit,
-               gate_softcap, up_softcap);
+               gate_softcap, up_softcap, gateless ? L.relu2_cap : 0.0f);
     RowsArgs d{grp_ptr, grp_start, n_groups, ha, dn, L.down_off, (size_t) 0, (long long) cap_entries, 1, nf, ne};
-    if (cpu::stq_pair_supported(L.d_type))
-        launch_pair_rate(cpu::stq_pair_n(L.d_type), cpu::stq_pair_window(L.d_type), dim3((unsigned) (ne / 16), gy), s, d);
-    else launch_rows(cpu::exl3_k2(L.d_type), dim3((unsigned) (ne / 16), gy), s, d);
+    launch_rows_of(L.d_type, dim3((unsigned) (ne / 16), gy), s, d);
     launch_pdl(exl3_out_kernel, dim3((unsigned) (ne / kHad), ce), dim3(kHad), 0, s, grp_ptr, grp_start, n_groups, ent_dst,
-               (const float*) dn, out, vec_off, (const uint32_t*) nullptr, ne, nf);
+               (const float*) dn, out, vec_off, (const uint32_t*) nullptr, ne, svh_off);
     check("exl3_expert_grouped");
 }
 
@@ -178,14 +184,12 @@ void exl3_expert_grouped_v8(int64_t n_embd, int64_t n_ff, const unsigned long lo
             RowsArgs a{grp_ptr, grp_start, n_groups, xa, gu, 0, b.up_off, (long long) cap_entries, 2, ne, nf,
                        gu_grp_idx + b.off, nullptr, b.count};
             const dim3 grid((unsigned) (2 * nf / 16), (unsigned) b.count);
-            if (cpu::stq_pair_supported(b.type))
-                launch_pair_rate(cpu::stq_pair_n(b.type), cpu::stq_pair_window(b.type), grid, s, a);
-            else launch_rows(cpu::exl3_k2(b.type), grid, s, a);
+            launch_rows_of(b.type, grid, s, a);
         }
     }
     launch_pdl(exl3_mid_kernel, dim3((unsigned) (nf / kHad), ce), dim3(kHad), 0, s, grp_ptr, grp_start, n_groups,
                (const float*) gu, ha, (size_t) 0, grp_vec_off, ne, nf, (long long) cap_entries, swiglu_limit,
-               gate_softcap, up_softcap);
+               gate_softcap, up_softcap, 0.0f);
     if (!try_launch_pair_v8(grp_ptr, grp_start, d_grp_idx, grp_down_off, d_buckets, n_d_buckets, ha, dn,
                             (long long) cap_entries, 1, nf, ne, s)) {
         for (int bi = 0; bi < n_d_buckets; ++bi) {
@@ -194,13 +198,11 @@ void exl3_expert_grouped_v8(int64_t n_embd, int64_t n_ff, const unsigned long lo
             RowsArgs d{grp_ptr, grp_start, n_groups, ha, dn, 0, (size_t) 0, (long long) cap_entries, 1, nf, ne,
                        d_grp_idx + b.off, grp_down_off, b.count};
             const dim3 grid((unsigned) (ne / 16), (unsigned) b.count);
-            if (cpu::stq_pair_supported(b.type))
-                launch_pair_rate(cpu::stq_pair_n(b.type), cpu::stq_pair_window(b.type), grid, s, d);
-            else launch_rows(cpu::exl3_k2(b.type), grid, s, d);
+            launch_rows_of(b.type, grid, s, d);
         }
     }
     launch_pdl(exl3_out_kernel, dim3((unsigned) (ne / kHad), ce), dim3(kHad), 0, s, grp_ptr, grp_start, n_groups, ent_dst,
-               (const float*) dn, out, (size_t) 0, grp_vec_off, ne, nf);
+               (const float*) dn, out, (size_t) 0, grp_vec_off, ne, 2 * (ne + nf) + nf);
     check("exl3_expert_grouped_v8");
 }
 
@@ -299,6 +301,10 @@ void exl3_dequant_gu_f16(const NativeExpertLayout& L, const void* blob, uint16_t
 void exl3_dequant_gu_f16_multi(const NativeExpertLayout& L, const void* const* blobs, uint16_t* const* dst, int n,
                                void* stream) {
     if (n <= 0) return;
+    if (L.relu2_cap > 0.0f) {   // the dequantizer takes the gated blob only
+        basalt::log::error("basalt", "exl3_dequant_gu_f16: a gateless expert of type %d", L.gu_type);
+        std::exit(1);
+    }
     n = std::min(n, kDqBatch);
     const int ne = (int) L.n_embd, nf = (int) L.n_ff;
     DqArgs a{};
@@ -324,6 +330,10 @@ void exl3_dequant_down_f16(const NativeExpertLayout& L, const void* blob, uint16
 void exl3_dequant_down_f16_multi(const NativeExpertLayout& L, const void* const* blobs, uint16_t* const* dst, int n,
                                  void* stream) {
     if (n <= 0) return;
+    if (L.relu2_cap > 0.0f) {
+        basalt::log::error("basalt", "exl3_dequant_down_f16: a gateless expert of type %d", L.gu_type);
+        std::exit(1);
+    }
     n = std::min(n, kDqBatch);
     const int ne = (int) L.n_embd, nf = (int) L.n_ff;
     DqArgs a{};

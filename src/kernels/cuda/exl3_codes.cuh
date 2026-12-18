@@ -367,6 +367,48 @@ struct LaneWin {
     }
 };
 
+// EXL3-INT8 (cpu::exl3_int8, fork-only): the A fragment of a tile straight from its words.  Lane l (g = l / 4,
+// c = l % 4) holds in A register r the outputs g + 8 (r % 2) at inputs 2 c + 8 (r / 2) and + 1, which the placement
+// (cpu::kExl3I8Perm) puts at steps t_r = 64 r + 8 g + 2 c and t_r + 1.  Their states are the 16 + kGap bits that end
+// at step_end(t_r + 1) = (32 r + l + 1) K2, so the four 32-bit windows share one shift and lie K2 words apart: eight
+// loads a tile.  A code is q = (bytesum(s * kExl3I8Mul) - 509) >> 2: one dp4a from 4 * 0x6480 - 509 and the shift give
+// the fp16 bits of 1152 + q (0x6480 is 1152, whose mantissa step is 1), and 1152 off is q, exact.
+template<int K2>
+struct LaneWinI8 {
+    static constexpr int W = 4 * K2;
+    static constexpr int NW = 8;
+    static constexpr int kGap = step_end(K2, 1) - step_end(K2, 0);
+    static_assert(16 + kGap <= 32, "a register's two states fit one 32-bit window");
+    int idx[NW];
+    int sh;
+    __device__ __forceinline__ explicit LaneWinI8(int lane) {
+        const int e = (lane + 1) * K2, hi = (e - 1) >> 5;
+        sh = ((hi + 1) << 5) - e;
+#pragma unroll
+        for (int r = 0; r < 4; ++r) {
+            idx[2 * r] = hi + r * K2;
+            idx[2 * r + 1] = (r == 0 && hi == 0) ? W - 1 : hi + r * K2 - 1;
+        }
+    }
+    __device__ __forceinline__ void load_global(const uint32_t* tile, uint32_t (&w)[NW]) const {
+#pragma unroll
+        for (int j = 0; j < NW; ++j) w[j] = __ldg(tile + idx[j]);
+    }
+    __device__ __forceinline__ void frag(const uint32_t (&w)[NW], uint32_t (&a)[4]) const {
+        constexpr uint32_t kBias = 4u * 0x6480u - (uint32_t) cpu::kExl3I8Bias;
+        const __half2 k1152 = __halves2half2(__ushort_as_half((unsigned short) 0x6480), __ushort_as_half((unsigned short) 0x6480));
+#pragma unroll
+        for (int r = 0; r < 4; ++r) {
+            const uint32_t v = __funnelshift_r(w[2 * r], w[2 * r + 1], sh);
+            const uint32_t u0 = __dp4a(((v >> kGap) & 0xffffu) * cpu::kExl3I8Mul, 0x01010101u, kBias) >> 2;   // step t_r
+            const uint32_t u1 = __dp4a((v & 0xffffu) * cpu::kExl3I8Mul, 0x01010101u, kBias) >> 2;            // t_r + 1
+            const uint32_t p = __byte_perm(u0, u1, 0x5410);
+            const __half2 q = __hsub2(*(const __half2*) &p, k1152);
+            a[r] = *(const uint32_t*) &q;
+        }
+    }
+};
+
 // In place over a block of 128 threads: the normalized Sylvester-Hadamard transform of the block's values, the
 // butterflies of the scalar hadamard128. Stages 1..16 stay within a 32-thread warp (bit-exact shuffle, 0 barriers);
 // only stages 32 and 64 exchange across warps via shared memory (4 barriers total instead of 14).

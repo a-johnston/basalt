@@ -88,13 +88,14 @@ __device__ __forceinline__ void exl3_mid_stage(unsigned bx, unsigned by, unsigne
                                                float gate_softcap = 0.f, float up_softcap = 0.f,
                                                const Exl3ExpertDesc* __restrict__ descs = nullptr,
                                                const int32_t* __restrict__ ent_expert_ids = nullptr,
-                                               const int32_t* __restrict__ ent_dst = nullptr) {
+                                               const int32_t* __restrict__ ent_dst = nullptr,
+                                               float relu2_cap = 0.f) {
     pdl_launch_dependents();
     pdl_wait();
     const int e = by, g = group_of(grp_start, *n_groups, e);
     if (g < 0) return;
     exl3_mid_item(grp_ptr, gu, ha, vec_off, grp_vec_off, n_embd, n_ff, cap, swiglu_limit, descs, ent_expert_ids, ent_dst,
-                  e, g, bx, tx, sm, smax, true, gate_softcap, up_softcap);
+                  e, g, bx, tx, sm, smax, true, gate_softcap, up_softcap, relu2_cap);
 }
 
 __global__ void __launch_bounds__(kHad) exl3_mid_kernel(const unsigned long long* __restrict__ grp_ptr,
@@ -103,11 +104,12 @@ __global__ void __launch_bounds__(kHad) exl3_mid_kernel(const unsigned long long
                                                         ActRef ha, size_t vec_off,
                                                         const uint32_t* __restrict__ grp_vec_off, int n_embd, int n_ff,
                                                         long long cap, float swiglu_limit,
-                                                        float gate_softcap, float up_softcap) {
+                                                        float gate_softcap, float up_softcap, float relu2_cap) {
     __shared__ float sm[kHad];
     __shared__ float smax[4];
     exl3_mid_stage(blockIdx.x, blockIdx.y, threadIdx.x, sm, smax, grp_ptr, grp_start, n_groups, gu, ha,
-                   vec_off, grp_vec_off, n_embd, n_ff, cap, swiglu_limit, gate_softcap, up_softcap);
+                   vec_off, grp_vec_off, n_embd, n_ff, cap, swiglu_limit, gate_softcap, up_softcap,
+                   nullptr, nullptr, nullptr, relu2_cap);
 }
 
 __global__ void __launch_bounds__(kHad) exl3_mid_v8_dev_kernel(const unsigned long long* __restrict__ grp_ptr,
@@ -133,12 +135,13 @@ __device__ __forceinline__ void exl3_out_stage(unsigned bx, unsigned by, unsigne
                                                float* __restrict__ out, size_t vec_off,
                                                const uint32_t* __restrict__ grp_vec_off, int n_embd, int n_ff,
                                                const Exl3ExpertDesc* __restrict__ descs = nullptr,
-                                               const int32_t* __restrict__ ent_expert_ids = nullptr) {
+                                               const int32_t* __restrict__ ent_expert_ids = nullptr,
+                                               int svh_off = -1) {
     pdl_wait();
     const int e = by, g = group_of(grp_start, *n_groups, e);
     if (g < 0) return;
     exl3_out_item(grp_ptr, ent_dst, dn, out, vec_off, grp_vec_off, n_embd, n_ff, e, g, bx, tx, sm, true, descs,
-                  ent_expert_ids);
+                  ent_expert_ids, svh_off);
 }
 
 __global__ void __launch_bounds__(kHad) exl3_out_kernel(const unsigned long long* __restrict__ grp_ptr,
@@ -146,10 +149,10 @@ __global__ void __launch_bounds__(kHad) exl3_out_kernel(const unsigned long long
                                                         const int32_t* __restrict__ n_groups,
                                                         const int32_t* __restrict__ ent_dst, const float* __restrict__ dn,
                                                         float* __restrict__ out, size_t vec_off,
-                                                        const uint32_t* __restrict__ grp_vec_off, int n_embd, int n_ff) {
+                                                        const uint32_t* __restrict__ grp_vec_off, int n_embd, int svh_off) {
     __shared__ float sm[kHad];
     exl3_out_stage(blockIdx.x, blockIdx.y, threadIdx.x, sm, grp_ptr, grp_start, n_groups, ent_dst, dn, out,
-                   vec_off, grp_vec_off, n_embd, n_ff);
+                   vec_off, grp_vec_off, n_embd, 0, nullptr, nullptr, svh_off);
 }
 
 __global__ void __launch_bounds__(kHad) exl3_out_v8_dev_kernel(const unsigned long long* __restrict__ grp_ptr,
