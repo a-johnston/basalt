@@ -667,7 +667,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
                 if (routed_ && off_host_[(size_t) l * NE + e]) dev = staging_;
             }
             if (!dev) {
-                Staged x{0, tier->host_blob(l, e), m_.pack().experts[(size_t) l].blob_bytes};
+                Staged x{0, tier->host_blob(l, e), m_.pack().experts[(size_t) l].blob_bytes, e};
                 x.batch = x.host && tier->pinned_blob(l, e) != nullptr;
                 if (!x.host) {   // a second card's home
                     if (!src.peer || nb >= bounce_.n) {
@@ -802,6 +802,10 @@ bool PromptPath::issue(int l, int rows, std::string& err) {
     }
     const int b = l % banks_;
     const uint64_t slot = m_.stage_slot();
+    // the copies from host memory read it as they are issued: the file's experts of the layer are asked for first, so
+    // their reads run side by side and none reads its neighbours in with it
+    for (const Staged& x : ram_[(size_t) l])
+        if (x.host && !x.ready) m_.tier()->prefetch_file(l, x.e);
     cudaStreamWaitEvent(copy_, done_[b], 0);
     // a layer's second-card homes are on one card, or on each of them with split homes; where a card reaches the main card its homes
     // go card to card (below)
