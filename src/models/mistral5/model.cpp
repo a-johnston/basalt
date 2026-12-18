@@ -18,6 +18,7 @@
 #include "basalt/core/start_refusal.hpp"
 #include "basalt/core/tier_policy.hpp"
 #include "basalt/core/vmm.hpp"
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/mx_screen.hpp"
 #include "basalt/kernels/mx_vhead.hpp"
@@ -116,10 +117,11 @@ Sizing size_start(const Geometry& g, KvFmt kv, bool mtp, int drafts, int64_t con
         z.slot = std::max(z.slot, aligned);
         one_each += aligned;
     }
+    const bool exl3 = !layers.empty() && kernels::cpu::exl3_supported(layers[0].gu_type);
     // One text session budgets the full KV beside homes. The image encoder can borrow copies, never fixed homes.
     if (req.vision || z.slots > 1 || req.gpus.cards.size() > 1 ||
         core::policy::staging_possible(free_b, one_each, 2 * z.slot, g.n_expert))
-        z.prompt_room = PromptPath::reserve_bytes(g, context);
+        z.prompt_room = PromptPath::reserve_bytes(g, context, exl3);
     z.fill_prompt_room = req.gpus.cards.size() <= 1;
     return z;
 }
@@ -568,9 +570,17 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         basalt::log::info("basalt mistral5", "draft head: a 2-bit copy of its %lld rows, %.0f MiB", (long long) dv,
                           (double) basalt::kernels::mx_screen_bytes((int) E, dv) / (1 << 20));
     }
-    for (const ExpertLayer& el : pack_.experts)
-        if (el.blob_bytes != (uint64_t) g.n_ff_exp * (g.n_latent / 32) * 17 + (uint64_t) g.n_latent * (g.n_ff_exp / 32) * 17)
-            return fail("experts.layout: a blob is not an MXFP4 [up | down] expert of the geometry");
+    for (const ExpertLayer& el : pack_.experts) {
+        namespace kc = kernels::cpu;
+        const uint64_t want = pack_.exl3 ? kc::exl3_matrix_bytes(el.gu_type, g.n_latent, g.n_ff_exp) +
+                                               kc::exl3_matrix_bytes(el.d_type, g.n_ff_exp, g.n_latent) +
+                                               kc::exl3_vec_bytes_gateless(g.n_latent, g.n_ff_exp)
+                                         : (uint64_t) g.n_ff_exp * (g.n_latent / 32) * 17 +
+                                               (uint64_t) g.n_latent * (g.n_ff_exp / 32) * 17;
+        if (el.blob_bytes != want)
+            return fail(pack_.exl3 ? "experts.layout: a blob is not an EXL3-INT8 [up | down | vectors] expert of the geometry"
+                                   : "experts.layout: a blob is not an MXFP4 [up | down] expert of the geometry");
+    }
 
     // [vision] the encoder's weights in page-locked RAM; an encode borrows its buffers from the expert tier's slots
     if (req.vision) {
@@ -624,9 +634,9 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     uint64_t on_card = 0;
     for (const core::ExpertTier::CardSlots& c : tier_->slots_by_card()) on_card += c.bytes;
     const int layers = (int) pack_.experts.size();
-    basalt::log::info("basalt mistral5", "weights: %.2f GiB on the card, experts (MXFP4) %.2f GiB on the cards (%lld of %d a layer), "
+    basalt::log::info("basalt mistral5", "weights: %.2f GiB on the card, experts (%s) %.2f GiB on the cards (%lld of %d a layer), "
                       "%.2f GiB in RAM, embedding %.2f GiB in %s; context %lld, %s KV%s",
-                      (double) weight_bytes_ / (double) kGiB, (double) on_card / (double) kGiB,
+                      (double) weight_bytes_ / (double) kGiB, pack_.exl3 ? "EXL3-INT8" : "MXFP4", (double) on_card / (double) kGiB,
                       (long long) (tier_->gpu_slots() / layers), g.n_expert, (double) tier_->ram_bytes() / (double) kGiB,
                       (double) V * E * 2 / (double) kGiB, embd_host_ ? "RAM" : "VRAM", (long long) ctx_,
                       kv_name(kv_), mtp_ ? (", MTP drafts " + std::to_string(drafts_)).c_str() : "");
@@ -643,7 +653,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
     core::ExpertTierSpec s;
     s.area = "basalt mistral5";
     s.name = "mistral5";
-    s.lead_quantizer = true;   // the decode experts' activations: bk::native_quantize_q8_1 (session_forward.cpp)
+    s.lead_quantizer = !pack_.exl3;   // the decode experts' activations: bk::native_quantize_q8_1 (MXFP4 only) (session_forward.cpp)
     s.n_layers = layers;
     s.n_expert = g.n_expert;
     s.top_k = g.n_used;
@@ -709,9 +719,9 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
         s.host.bytes = [kv_host] { return kv_host; };
         reads.planned_ram_bytes += kv_host;
     }
-    s.sparse_down = true;
+    s.sparse_down = !pack_.exl3;
     // The final layer is the drafter. Its weights keep the pack layout.
-    if (slots_ == 1 && mtp_ && req.gpus.cards.size() <= 1 && g.n_moe == 28 && layers == g.n_moe + 1 &&
+    if (!pack_.exl3 && slots_ == 1 && mtp_ && req.gpus.cards.size() <= 1 && g.n_moe == 28 && layers == g.n_moe + 1 &&
         g.n_expert == 512 && g.n_used == 10 && (req.expert_cache <= 0 || req.diag_tier_frozen))
         s.mxfp4_sector_layers = g.n_moe;
     if (req.gpus.cards.size() <= 1 && req.expert_cache <= 0 && !req.diag_tier_frozen &&

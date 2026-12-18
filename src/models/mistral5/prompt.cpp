@@ -173,23 +173,28 @@ bool PromptPath::init(std::string& err) {
     return open_bounce(err);
 }
 
+size_t PromptPath::exl3_h_bytes(const Geometry& g, int rows) {
+    return (size_t) std::min<int64_t>((int64_t) rows * g.n_used, (int64_t) 4096 * g.n_used) * (size_t) g.n_ff_exp * 4;
+}
+
 // Placement budget before sharing buffers (the staging apart).
-uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows) {
+uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows, bool exl3) {
     const int64_t R = rows, P = R * g.n_used;
     uint64_t sum = prompt_work_bytes(g, rows, context, false);
     sum += input_bytes(g, R, false);
     // Keep placement stable by budgeting the optional expert IDs even when the prompt omits them.
     sum += 16 + bk::moe_sort_scratch((int) P, g.n_expert) + 2 * (uint64_t) (g.n_expert + 1) * 4 + 3 * (uint64_t) P * 4 + 6 * 256;
+    if (exl3) sum += exl3_h_bytes(g, rows) + 256;   // the EXL3-INT8 experts' scratch and group count
     sum += 2 * (uint64_t) g.n_moe * g.n_expert * sizeof(void*);
     sum += kBlasWorkspace;
     return sum + 32 * kMiB;   // the allocations' granules
 }
 
-uint64_t PromptPath::reserve_bytes(const Geometry& g, int64_t context) {
-    return buffer_bytes(g, context, kHomeChunk) + kMargin;
+uint64_t PromptPath::reserve_bytes(const Geometry& g, int64_t context, bool exl3) {
+    return buffer_bytes(g, context, kHomeChunk, exl3) + kMargin;
 }
 
-uint64_t PromptPath::work_bytes(int rows) const { return buffer_bytes(m_.geo(), m_.context(), rows); }
+uint64_t PromptPath::work_bytes(int rows) const { return buffer_bytes(m_.geo(), m_.context(), rows, m_.pack().exl3); }
 
 uint64_t PromptPath::layout_savings(int rows) const {
     const Geometry& g = m_.geo();
@@ -263,6 +268,10 @@ cudaError_t PromptPath::alloc_all() {
     eb_.tok = (int32_t*) a((size_t) P * 4), eb_.dst = (int32_t*) a((size_t) P * 4);
     eb_.xq_h = w_->proj;
     eb_.blk = (int32_t*) a((size_t) (g.n_expert + 1) * 4);
+    if (m_.pack().exl3) {   // the EXL3-INT8 experts' scratch, and their group count (every expert a group)
+        h_ = (float*) a(exl3_h_bytes(g, rows_));
+        n_exp_ = (int32_t*) a(4);
+    }
     up_ptrs_ = (const void**) a((size_t) g.n_moe * g.n_expert * sizeof(void*));
     dn_ptrs_ = (const void**) a((size_t) g.n_moe * g.n_expert * sizeof(void*));
     blas_ws_ = a(kBlasWorkspace);
@@ -271,6 +280,11 @@ cudaError_t PromptPath::alloc_all() {
         return status == cudaSuccess ? cudaErrorUnknown : status;
     }
     plan_rows_ = 0;
+    if (m_.pack().exl3) {
+        const int32_t ne = g.n_expert;
+        const cudaError_t ce = cudaMemcpy(n_exp_, &ne, 4, cudaMemcpyHostToDevice);
+        if (ce != cudaSuccess) return ce;
+    }
     return staging_ ? cudaMemsetAsync(staging_, 0, bytes, copy_) : cudaSuccess;
 }
 
@@ -303,6 +317,8 @@ void PromptPath::free_all() {
     hold_ = false;
     inp_alias_ = false;
     own_scan_bufs_ = false;
+    h_ = nullptr;
+    n_exp_ = nullptr;
 }
 
 int PromptPath::pass_rows() const { return m_.experts()->all_on_card() ? kMaxChunk : room_rows_; }
@@ -685,7 +701,8 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
                 ram_[(size_t) l].push_back(x);
             }
             up[(size_t) l * NE + e] = dev;
-            dn[(size_t) l * NE + e] = dev + L.down_off;
+            // the EXL3-INT8 kernels find the down rows from the blob's start themselves
+            dn[(size_t) l * NE + e] = m_.pack().exl3 ? dev : dev + L.down_off;
         }
     }
     if (ready) {

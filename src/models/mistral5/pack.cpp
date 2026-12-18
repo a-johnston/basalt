@@ -1,6 +1,7 @@
 // src/models/mistral5/pack.cpp - reads the Mistral 5 pack's meta section.
 #include "models/mistral5/pack.hpp"
 
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/model/pack_json.hpp"
 
 #include <algorithm>
@@ -149,16 +150,23 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     const int n_layers = g.n_moe + (g.mtp_layers > 0 ? 1 : 0);
     p.experts.assign((size_t) n_layers, ExpertLayer{});
     std::vector<bool> seen((size_t) n_layers, false);
+    bool first = true;
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == '#') continue;
         std::istringstream ls(line);
         long long l, gu, dt;
         unsigned long long off, by;
-        if (!(ls >> l >> gu >> dt >> off >> by) || l < 0 || l >= n_layers || seen[(size_t) l] || gu != kTypeMxfp4 ||
-            dt != kTypeMxfp4) {
+        const bool read = (bool) (ls >> l >> gu >> dt >> off >> by);
+        // MXFP4 as Mistral released it, or EXL3-INT8 (any rates; one codebook for the whole pack)
+        const bool in_range = read && gu >= 0 && gu < 256 && dt >= 0 && dt < 256;
+        const bool mx = in_range && gu == kTypeMxfp4 && dt == kTypeMxfp4;
+        const bool x3 = in_range && kernels::cpu::exl3_int8((int) gu) && kernels::cpu::exl3_int8((int) dt);
+        if (!read || l < 0 || l >= n_layers || seen[(size_t) l] || !(mx || x3) || (!first && x3 != p.exl3)) {
             err = "experts.layout: bad line '" + line + "'";
             return false;
         }
+        p.exl3 = x3;
+        first = false;
         p.experts[(size_t) l] = {(int) gu, (int) dt, off, by};
         seen[(size_t) l] = true;
     }

@@ -79,9 +79,11 @@ public:
     /// choices keep a few hundred KiB).
     static uint64_t bytes(const Geometry&, int64_t) { return 0; }
     /// The device bytes of the prompt path's work buffers for a chunk of `rows` rows, beside its margin.
-    static uint64_t buffer_bytes(const Geometry& g, int64_t context, int rows);
+    static uint64_t buffer_bytes(const Geometry& g, int64_t context, int rows, bool exl3 = false);
     /// The free device bytes held for at least kHomeChunk rows' buffers and margin (wider chunks use extra room).
-    static uint64_t reserve_bytes(const Geometry& g, int64_t context);
+    static uint64_t reserve_bytes(const Geometry& g, int64_t context, bool exl3 = false);
+    /// Scratch bytes for EXL3 prompt expert slices (bounded so wide chunks stay within card memory).
+    static size_t exl3_h_bytes(const Geometry& g, int rows);
 
     /// Before a read of `rows` more rows: the tier lends the room, the buffers (for up to kMaxChunk of them) and the
     /// staging open and the experts' tables are written. Already begun with buffers that wide, it only picks between a routed read
@@ -214,6 +216,8 @@ private:
     void plan_rows(int rows, cudaStream_t st);
     prefill::mxfp8::Product one(const Mx8& m, const void* act, int rows) const;
     bool issue(int l, int rows, std::string& err);
+    /// experts() for an EXL3-INT8 pack: the grouped kernels on the float latent rows, in slices of the rows.
+    void exl3_experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
     size_t staging_bytes() const { return banks_ * (size_t) stage_n_ * m_.stage_slot() + 4096; }
     cudaError_t alloc_all();
     bool alloc_scan_fork(bool protect, uint64_t loan_pool, uint64_t margin, uint64_t& untouched, std::string& err);
@@ -240,6 +244,8 @@ private:
     void* blas_ = nullptr;                           // cublasHandle_t
     void* blas_ws_ = nullptr;
     ExpertBufs eb_;
+    float* h_ = nullptr;                    // exl3_h_bytes(g, rows_): the EXL3-INT8 experts' scratch
+    int32_t* n_exp_ = nullptr;              // n_expert: the EXL3-INT8 experts' group count
     // the experts: [n_moe][n_expert] up and down matrix addresses; the staging of two layers' experts off the card
     const void** up_ptrs_ = nullptr;
     const void** dn_ptrs_ = nullptr;

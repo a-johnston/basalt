@@ -192,19 +192,28 @@ void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long
 
 void PromptPath::quantize_latent(const float* lat, int rows, cudaStream_t st) {
     const int LT = m_.geo().n_latent;
+    if (m_.pack().exl3) {
+        // Save FP32 latent rows in route_act_ (w.routed) before gdp overwrites w.upd (w.lat) while experts run beside the scan.
+        cudaMemcpyAsync(route_act_, lat, (size_t) rows * LT * sizeof(float), cudaMemcpyDeviceToDevice, st);
+        return;
+    }
     mx::quantize_tokens(lat, rows, LT, LT, route_act_, st);
 }
 
 void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st, bool lat_ready) {
     const Geometry& g = m_.geo();
     const int NE = g.n_expert;
-    if (!lat_ready) quantize_latent(lat, rows, st);
+    if (!lat_ready && !m_.pack().exl3) quantize_latent(lat, rows, st);
     if (staging_ && routed_) return experts_routed(l, lat, ids, rows, out, st);
     if (staging_) cudaStreamWaitEvent(st, copied_[l % banks_], 0);
-    const bool colmajor_dn = m_.tier() && m_.tier()->fmt(l).sparse_down;
-    expert_products(g, eb_, reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE),
-                    reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE), route_act_, rows, ids, rows,
-                    (int64_t) rows * g.n_used, out, st, colmajor_dn, m_.tier() && m_.tier()->fmt(l).down_sectors);
+    if (m_.pack().exl3) {
+        exl3_experts(l, lat ? lat : reinterpret_cast<const float*>(route_act_), ids, rows, out, st);
+    } else {
+        const bool colmajor_dn = m_.tier() && m_.tier()->fmt(l).sparse_down;
+        expert_products(g, eb_, reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE),
+                        reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE), route_act_, rows, ids, rows,
+                        (int64_t) rows * g.n_used, out, st, colmajor_dn, m_.tier() && m_.tier()->fmt(l).down_sectors);
+    }
     if (l == 0) pass_rows_ += rows;
     if (staging_ && !hold_ && l + 1 == g.n_moe && pass_timed_ && cudaEventRecord(pass_ev_[1], st) == cudaSuccess) timed_rows_ = pass_rows_;
     if (staging_ && !hold_) {
@@ -214,6 +223,26 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
             std::string err;
             if (!issue(l + 1, rows, err)) throw std::runtime_error(err);
         }
+    }
+}
+
+void PromptPath::exl3_experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st) {
+    // the grouped kernels of a window (every expert a group) over slices of the rows, as many as h_ holds their
+    // scratch and a launch's grid takes (65,535 entries)
+    const Geometry& g = m_.geo();
+    const int NE = g.n_expert, k = g.n_used, LT = g.n_latent, F = g.n_ff_exp;
+    const ExpertLayer& el = m_.pack().experts[(size_t) l];
+    bk::NativeExpertLayout L = bk::native_expert_layout(el.gu_type, el.d_type, LT, F);
+    bk::native_expert_gateless(L, g.clamp);
+    const size_t room = exl3_h_bytes(g, rows_);
+    int slice = std::min(rows, 65535 / k);
+    while (slice > 1 && bk::native_expert_scratch_bytes(L, (int64_t) slice * k) > room) slice = (slice + 1) / 2;
+    const auto* blobs = reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE);
+    for (int r0 = 0; r0 < rows; r0 += slice) {
+        const int n = std::min(slice, rows - r0);
+        bk::moe_sort(ids + (size_t) r0 * k, n, k, NE, eb_.sort_scr, eb_.bounds, eb_.tok, eb_.dst, nullptr, st);
+        bk::native_expert_grouped(L, blobs, eb_.bounds, n_exp_, eb_.dst, eb_.tok, NE, (int64_t) n * k, lat + (size_t) r0 * LT,
+                                  h_, out + (size_t) r0 * k * LT, st);
     }
 }
 
