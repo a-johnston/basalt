@@ -541,6 +541,65 @@ int main(int argc, char** argv) {
                         }
             }
         }
+        // Gateless EXL3 experts (Mistral 5's squared ReLU; [up | down | suh_u svh_u suh_d svh_d]), both codebooks, through
+        // the pool's phases against native_gu_rows / native_down_rows.
+        {
+            constexpr int kGlH = 256, kGlFF = 512;
+            std::mt19937 grng(0x9e1u);
+            std::normal_distribution<float> gnd(0.f, 1.f);
+            std::uniform_real_distribution<float> vecd(0.5f, 1.5f);
+            std::vector<float> gx0(kGlH), gx1(kGlH);
+            for (int i = 0; i < kGlH; ++i) { gx0[(size_t) i] = gnd(grng); gx1[(size_t) i] = gnd(grng); }
+            for (const int base : {cpu::kExl3I8TypeBase, cpu::kExl3TypeBase}) {
+                cpu::NativeFmt gf;
+                if (!cpu::native_fmt(base + 6, base + 7, kGlH, kGlFF, gf, ferr)) {
+                    std::printf("FAIL: native_fmt(%d, %d): %s\n", base + 6, base + 7, ferr.c_str());
+                    ++bad;
+                    continue;
+                }
+                cpu::native_fmt_gateless(gf, 16.f);
+                std::vector<uint8_t> gblob(gf.bytes);
+                for (size_t i = 0; i < gf.bytes - gf.tail; ++i) gblob[i] = (uint8_t) (grng() & 0xffu);
+                for (size_t i = 0; i < gf.tail / 2; ++i) {
+                    const uint16_t h16 = basalt::kernels::f16_from_f32(0.05f * vecd(grng));
+                    std::memcpy(gblob.data() + gf.bytes - gf.tail + 2 * i, &h16, 2);
+                }
+                std::vector<uint8_t> ga0(gf.act_bytes), ga1(gf.act_bytes);
+                cpu::native_quant_act(gf, gx0.data(), ga0.data());
+                cpu::native_quant_act(gf, gx1.data(), ga1.data());
+                const void* gap[2] = {ga0.data(), ga1.data()};
+                std::vector<float> gff0(kGlFF), gff1(kGlFF);
+                float* gffp[2] = {gff0.data(), gff1.data()};
+                cpu::native_gu_rows(gf, gblob.data(), gap, 2, gffp, 0, kGlFF);
+                int zeros = 0, live = 0;
+                for (const float v : gff0) (v == 0.f ? zeros : live) += 1;
+                if (zeros == 0 || live == 0) {
+                    std::printf("FAIL: type %d gateless h has %d zero and %d live rows (not a squared ReLU)\n", base + 6,
+                                zeros, live);
+                    ++bad;
+                }
+                std::vector<uint8_t> gh0(gf.h_bytes), gh1(gf.h_bytes);
+                cpu::native_quant_h(gf, gff0.data(), gh0.data());
+                cpu::native_quant_h(gf, gff1.data(), gh1.data());
+                const void* ghp[2] = {gh0.data(), gh1.data()};
+                std::vector<float> gref0(kGlH), gref1(kGlH), gout0(kGlH, kSentinel), gout1(kGlH, kSentinel);
+                float* grefp[2] = {gref0.data(), gref1.data()};
+                cpu::native_down_rows(gf, gblob.data(), ghp, 2, grefp, 0, kGlH);
+                cpu::ExpertJobMulti gj;
+                gj.blob = gblob.data();
+                gj.nt = 2;
+                gj.nact[0] = ga0.data();
+                gj.nact[1] = ga1.data();
+                gj.out[0] = gout0.data();
+                gj.out[1] = gout1.data();
+                pool.run_split_multi_native(gf, &gj, 1);
+                if (std::memcmp(gout0.data(), gref0.data(), kGlH * sizeof(float)) != 0 ||
+                    std::memcmp(gout1.data(), gref1.data(), kGlH * sizeof(float)) != 0) {
+                    std::printf("FAIL: type %d gateless pool mismatch vs native_gu_rows/native_down_rows\n", base + 6);
+                    ++bad;
+                }
+            }
+        }
         // Non-64B-aligned byte slices in warm_work and prefetch_until_ready (Q2_0 tails with bytes % 64 in 1..7).
         {
             cpu::ExpertPool tail_pool(std::max(3, std::min(7, W)));

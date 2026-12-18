@@ -11,6 +11,12 @@
 //   inner_r = fma(acc[r], k_inv, off),  off = (1534 k_inv + k_bias) * sum_b d[b] * sum_k q[k]
 //   y       = H (inner) * svh, in float
 // The weight is the codebook's affine form before its rounding to fp16 (within 2^-10 of the fp16 value).
+//
+// EXL3-INT8 (exl3_int8() types) takes the same activation (its input-order qi) and computes
+//   I[b][r] = sum over the block's inputs k of q8[k][r] * q[k]                       exact in int32
+//   acc[r]  = fma((float) I[b][r], d[b], acc[r])                                      blocks in order
+//   inner_r = acc[r] * kExl3I8Scale
+// with q8 the int8 code, so the weight is exact.
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/swiglu.hpp"
@@ -51,6 +57,15 @@ struct Slot {
 };
 constexpr Perm kPermV;
 constexpr Slot kSlotV;
+
+// EXL3-INT8: step t is input 8 (t / 128) + t % 8, output (t / 8) % 16
+struct PermI8 {
+    uint8_t p[256];
+    constexpr PermI8() : p() {
+        for (int t = 0; t < 256; ++t) p[t] = (uint8_t) ((8 * (t / 128) + t % 8) * 16 + (t / 8) % 16);
+    }
+};
+constexpr PermI8 kPermI8V;
 
 uint32_t ld32(const uint8_t* p) {
     uint32_t v;
@@ -107,7 +122,42 @@ void rows_scalar(int k2, const uint8_t* w, int n_in, const Exl3Act* const* a, in
     }
 }
 
+// EXL3-INT8: a run of 8 steps is one output against 8 inputs in order, so the scalar kernel walks the input-order qi.
+void rows_i8_scalar(int k2, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0,
+                    int r1) {
+    const int kt_n = n_in / 16;
+    const size_t tile = (size_t) 16 * k2;
+    uint16_t st[256];
+    for (int band = r0 / 16; band < r1 / 16; ++band) {
+        const uint8_t* wb = w + (size_t) band * kt_n * tile;
+        float acc[kExl3MaxTokens][16] = {};
+        for (int b = 0; b < kt_n / 8; ++b) {
+            int32_t sum[kExl3MaxTokens][16] = {};
+            for (int kt = 8 * b; kt < 8 * b + 8; ++kt) {
+                exl3_tile_states(wb + (size_t) kt * tile, k2, st);
+                for (int s = 0; s < 256; ++s) {
+                    const int wv = exl3_i8_q(st[s]), in = kPermI8V.p[s] / 16, o = kPermI8V.p[s] % 16;
+                    for (int t = 0; t < nt; ++t) sum[t][o] += wv * a[t]->qi[16 * kt + in];
+                }
+            }
+            for (int t = 0; t < nt; ++t)
+                for (int o = 0; o < 16; ++o) acc[t][o] = std::fma((float) sum[t][o], a[t]->d[b], acc[t][o]);
+        }
+        for (int t = 0; t < nt; ++t)
+            for (int o = 0; o < 16; ++o) out[t][16 * band + o] = acc[t][o] * kExl3I8Scale;
+    }
+}
+
 }  // namespace
+
+const uint8_t kExl3I8Perm[256] = {
+#define P4(i) kPermI8V.p[i], kPermI8V.p[(i) + 1], kPermI8V.p[(i) + 2], kPermI8V.p[(i) + 3]
+#define P16(i) P4(i), P4((i) + 4), P4((i) + 8), P4((i) + 12)
+#define P64(i) P16(i), P16((i) + 16), P16((i) + 32), P16((i) + 48)
+    P64(0), P64(64), P64(128), P64(192)};
+#undef P64
+#undef P16
+#undef P4
 
 const uint8_t kExl3Perm[256] = {
 #define P4(i) kPermV.p[i], kPermV.p[(i) + 1], kPermV.p[(i) + 2], kPermV.p[(i) + 3]
@@ -165,12 +215,15 @@ float exl3_mul1_value(uint32_t state) noexcept { return exl3_mul1_of_sum(exl3_by
 void exl3_dequant_inner(int type, const uint8_t* w, int n_in, int n_out, float* out) {
     const int k2 = exl3_k2(type), kt_n = n_in / 16;
     const size_t tile = (size_t) 16 * k2;
+    const bool i8 = exl3_int8(type);
+    const uint8_t* perm = i8 ? kExl3I8Perm : kExl3Perm;
     uint16_t st[256];
     for (int nt = 0; nt < n_out / 16; ++nt)
         for (int kt = 0; kt < kt_n; ++kt) {
             exl3_tile_states(w + ((size_t) nt * kt_n + kt) * tile, k2, st);
             for (int t = 0; t < 256; ++t)
-                out[(size_t) (16 * nt + kExl3Perm[t] % 16) * n_in + 16 * kt + kExl3Perm[t] / 16] = exl3_mul1_value(st[t]);
+                out[(size_t) (16 * nt + perm[t] % 16) * n_in + 16 * kt + perm[t] / 16] =
+                    i8 ? (float) exl3_i8_q(st[t]) * kExl3I8Scale : exl3_mul1_value(st[t]);
         }
 }
 
@@ -278,6 +331,14 @@ void exl3_rows(Exl3Isa isa, int type, const uint8_t* w, int n_in, const Exl3Act*
                            (int) isa, nt, n_in, r0, r1);
         std::abort();
     }
+    if (exl3_int8(type)) {   // AVX-512 or the plain C++ (the same bits)
+        if (isa == Exl3Isa::avx512) {
+            exl3_detail::rows_i8_avx512(k2, w, n_in, a, nt, out, r0, r1);
+            return;
+        }
+        rows_i8_scalar(k2, w, n_in, a, nt, out, r0, r1);
+        return;
+    }
     if constexpr (platform::kArm64) {
         if (isa == Exl3Isa::neon) {
             exl3_detail::rows_neon(k2, w, n_in, a, nt, out, r0, r1);
@@ -302,15 +363,22 @@ Scratch& scratch() {
 int up16(int r) { return (r + 15) / 16 * 16; }
 int up128(int r) { return (r + kExl3Had - 1) / kExl3Had * kExl3Had; }
 
+// The squared ReLU of a gateless expert: relu(c tanh(u / c))^2, as native_gu_rows computes it.
+float relu2(float u, float c) {
+    const float v = std::max(c * std::tanh(u / c), 0.f);
+    return v * v;
+}
+
 // one group of at most kExl3MaxTokens tokens, rows [r0, r1) already rounded
 void gu_group(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt, float* const* ff,
               int r0, int r1) {
     const int ne = (int) f.n_embd, nf = (int) f.n_ff;
     const uint8_t* vec = blob + f.bytes - f.tail;
-    const uint8_t* suh[2] = {vec, vec + 2 * (ne + nf)};
-    const uint8_t* svh[2] = {vec + 2 * ne, vec + 2 * (2 * ne + nf)};
+    const bool gateless = f.relu2_cap > 0.f;   // [up | down | suh_u svh_u suh_d svh_d]: the up as matrix 1
+    const uint8_t* suh[2] = {vec, gateless ? vec : vec + 2 * (ne + nf)};
+    const uint8_t* svh[2] = {vec + 2 * ne, gateless ? vec + 2 * ne : vec + 2 * (2 * ne + nf)};
     Scratch& s = scratch();
-    for (int m = 0; m < 2; ++m) {
+    for (int m = gateless ? 1 : 0; m < 2; ++m) {
         const Exl3Act* ap[kExl3MaxTokens];
         float* vp[kExl3MaxTokens];
         for (int t = 0; t < nt; ++t) {
@@ -321,6 +389,11 @@ void gu_group(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float*
         exl3_rows(isa, f.gu_type, blob + (m ? f.up_off : 0), ne, ap, nt, vp, r0, r1);
         for (int t = 0; t < nt; ++t) exl3_finish(isa, s.v[m][t], svh[m], r0, r1);
     }
+    if (gateless) {
+        for (int t = 0; t < nt; ++t)
+            for (int r = r0; r < r1; ++r) ff[t][r] = relu2(s.v[1][t][r], f.relu2_cap);
+        return;
+    }
     const SwiGlu glu{f.swiglu_limit, f.gate_softcap, f.up_softcap, f.gelu};
     for (int t = 0; t < nt; ++t)
         for (int r = r0; r < r1; ++r) ff[t][r] = swiglu(glu, s.v[0][t][r], s.v[1][t][r]);
@@ -329,7 +402,7 @@ void gu_group(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float*
 void down_group(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* h, int nt,
                 float* const* out, int r0, int r1) {
     const int ne = (int) f.n_embd, nf = (int) f.n_ff;
-    const uint8_t* vec = blob + f.bytes - f.tail + 4 * (ne + nf);   // suh_d, then svh_d
+    const uint8_t* vec = blob + f.bytes - f.tail + exl3_suh_d_off(ne, nf, f.relu2_cap > 0.f);   // suh_d, then svh_d
     Scratch& s = scratch();
     const Exl3Act* ap[kExl3MaxTokens];
     for (int t = 0; t < nt; ++t) {
@@ -358,11 +431,12 @@ void exl3_gu_rows_raw(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, cons
     if (r0 >= r1) return;
     const int ne = (int) f.n_embd, nf = (int) f.n_ff;
     const uint8_t* vec = blob + f.bytes - f.tail;
-    const uint8_t* suh[2] = {vec, vec + 2 * (ne + nf)};
+    const bool gateless = f.relu2_cap > 0.f;   // the up rows alone, into u_out
+    const uint8_t* suh[2] = {vec, gateless ? vec : vec + 2 * (ne + nf)};
     Scratch& s = scratch();
     for (int t0 = 0; t0 < nt; t0 += kExl3MaxTokens) {
         const int n = std::min(nt - t0, kExl3MaxTokens);
-        for (int m = 0; m < 2; ++m) {
+        for (int m = gateless ? 1 : 0; m < 2; ++m) {
             const Exl3Act* ap[kExl3MaxTokens];
             for (int t = 0; t < n; ++t) {
                 exl3_prep(isa, x[t0 + t], suh[m], ne, s.a[t]);
@@ -381,7 +455,7 @@ void exl3_gu_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, 
     const int ne = (int) f.n_embd;
     for (int t0 = 0; t0 < nt; t0 += kExl3MaxTokens) {
         const int n = std::min(nt - t0, kExl3MaxTokens);
-        exl3_rows(isa, f.gu_type, blob, ne, g_act + t0, n, g_out + t0, r0, r1);
+        if (f.relu2_cap <= 0.f) exl3_rows(isa, f.gu_type, blob, ne, g_act + t0, n, g_out + t0, r0, r1);   // gateless: up alone
         exl3_rows(isa, f.gu_type, blob + f.up_off, ne, u_act + t0, n, u_out + t0, r0, r1);
     }
 }
@@ -392,7 +466,7 @@ void exl3_down_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob
     r1 = up128(r1);
     if (r0 >= r1) return;
     const int ne = (int) f.n_embd, nf = (int) f.n_ff;
-    const uint8_t* svh_d = blob + f.bytes - f.tail + 4 * (ne + nf) + 2 * nf;
+    const uint8_t* svh_d = blob + f.bytes - f.tail + exl3_suh_d_off(ne, nf, f.relu2_cap > 0.f) + 2 * nf;
     for (int t0 = 0; t0 < nt; t0 += kExl3MaxTokens) {
         const int n = std::min(nt - t0, kExl3MaxTokens);
         exl3_rows(isa, f.d_type, blob + f.down_off, nf, d_act + t0, n, out + t0, r0, r1);
@@ -404,6 +478,13 @@ void exl3_gu_finish_swiglu(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob,
                            float* const* g_buf, float* const* u_buf, float* const* ff) {
     const int ne = (int) f.n_embd, nf = (int) f.n_ff;
     const uint8_t* vec = blob + f.bytes - f.tail;
+    if (f.relu2_cap > 0.f) {   // gateless: the up's rows in u_buf, svh_u after suh_u
+        for (int t = 0; t < nt; ++t) {
+            exl3_finish(isa, u_buf[t], vec + 2 * ne, 0, nf);
+            for (int r = 0; r < nf; ++r) ff[t][r] = relu2(u_buf[t][r], f.relu2_cap);
+        }
+        return;
+    }
     const uint8_t* svh_g = vec + 2 * ne;
     const uint8_t* svh_u = vec + 2 * (2 * ne + nf);
     const SwiGlu glu{f.swiglu_limit, f.gate_softcap, f.up_softcap, f.gelu};

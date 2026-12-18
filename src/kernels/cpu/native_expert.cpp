@@ -244,8 +244,8 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
         // one trellis codebook per layer: the mul1 ids and the PAIR1 ids do not mix
         if ((!exl3_supported(gu_type) && !stq_pair_supported(gu_type)) ||
             (!exl3_supported(d_type) && !stq_pair_supported(d_type)) || up_type != gu_type ||
-            stq_pair_supported(gu_type) != stq_pair_supported(d_type)) {
-            err = "native experts: an EXL3 layer needs EXL3 gate, up and down of one gate/up type";
+            stq_pair_supported(gu_type) != stq_pair_supported(d_type) || exl3_int8(gu_type) != exl3_int8(d_type)) {
+            err = "native experts: an EXL3 layer needs EXL3 gate, up and down of one gate/up type and one codebook";
             return false;
         }
         if (n_embd <= 0 || n_ff <= 0) {
@@ -364,6 +364,7 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
 
 void native_fmt_gateless(NativeFmt& f, float cap) {
     f.relu2_cap = cap;
+    if (exl3_supported(f.gu_type)) f.tail = exl3_vec_bytes_gateless(f.n_embd, f.n_ff);   // suh_u svh_u suh_d svh_d
     f.up_off = 0;
     f.down_off = f.up_row * (size_t) f.n_ff;
     f.bytes = f.down_off + f.d_row * (size_t) f.n_embd + f.tail;
@@ -433,6 +434,10 @@ void native_quant_h(const NativeFmt& f, const float* h, void* dst) {
 
 void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
                     int r0, int r1) {
+    if (f.relu2_cap > 0.f && exl3_supported(f.gu_type)) {   // the EXL3 rows take the gateless blob themselves
+        exl3_gu_rows(exl3_isa(), f, blob, (const float* const*) act, nt, ff, r0, r1);
+        return;
+    }
     if (f.relu2_cap > 0.f) {   // gateless: the up rows as a down product over n_embd, then the squared ReLU in place
         NativeFmt u = f;
         u.relu2_cap = 0.f;

@@ -72,8 +72,13 @@ void ExpertPool::native_gu_range(int e, int r0, int r1, int which) {
             uint8_t expect = 0;
             if (!st.compare_exchange_strong(expect, 1, std::memory_order_acq_rel)) return false;
             const int nex = (int) jfx.n_embd, nfx = (int) jfx.n_ff;
+            const bool gl = jfx.relu2_cap > 0.f;   // gateless: no gate to prep; suh_u leads the vectors
+            if (gl && !is_up) {
+                st.store(2, std::memory_order_release);
+                return true;
+            }
             const uint8_t* vecx = jx.blob + jfx.bytes - jfx.tail;
-            const uint8_t* suh = is_up ? (vecx + 2 * (nex + nfx)) : vecx;
+            const uint8_t* suh = is_up ? (gl ? vecx : vecx + 2 * (nex + nfx)) : vecx;
             const auto* const* xpx = (const float* const*) jx.nact;
             Exl3Act& dst = is_up ? ebx.u_act[t] : ebx.g_act[t];
             if (is_stq) stq_prep(isa, xpx[t], suh, nex, dst);
@@ -223,7 +228,7 @@ void ExpertPool::native_quantize(int e) {
         else exl3_gu_finish_swiglu(isa, jf, mjobs_[e].blob, mjobs_[e].nt, gp, up, gp);
         if (exl3_supported(jf.d_type) || stq_pair_supported(jf.d_type)) {
             const int ne = (int) jf.n_embd, nf = (int) jf.n_ff;
-            const uint8_t* suh_d = mjobs_[e].blob + jf.bytes - jf.tail + 4 * (ne + nf);
+            const uint8_t* suh_d = mjobs_[e].blob + jf.bytes - jf.tail + exl3_suh_d_off(ne, nf, jf.relu2_cap > 0.f);
             Exl3PoolBuf& eb = *exl3_buf_[(size_t) e];
             const bool d_stq = stq_pair_supported(jf.d_type);
             for (int t = 0; t < mjobs_[e].nt; ++t) {

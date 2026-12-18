@@ -288,6 +288,7 @@ void prep_avx512(const float* x, const uint8_t* suh_f16, int n, Exl3Act& a) {
             const __m256i q16_256 = _mm512_cvtepi32_epi16(q32);
             _mm512_store_si512((__m512i*) a.qp[8 * b + kt],
                                _mm512_permutexvar_epi32(ix512, _mm512_castsi256_si512(q16_256)));
+            _mm256_storeu_si256((__m256i*) (a.qi + 16 * (8 * b + kt)), q16_256);
         }
         const __m256i qs8 = _mm256_add_epi32(_mm512_castsi512_si256(qs), _mm512_extracti64x4_epi64(qs, 1));
         const int32_t qsum = sum4(_mm_add_epi32(_mm256_castsi256_si128(qs8), _mm256_extracti128_si256(qs8, 1)));

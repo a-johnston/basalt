@@ -10,6 +10,12 @@
 // The mul1 codebook maps a state s to fp16(fma(1024 + S, 0x1eee, 0xc931)), S = bytesum(s * 0x83DCD12D mod 2^32).
 // Type id kExl3TypeBase + 2 K. An expert blob is [gate | up | down | suh_g svh_g suh_u svh_u suh_d svh_d], each matrix
 // output-major: tile (kt, nt) at nt * n_in/16 + kt. The arithmetic is the same on every ISA: see exl3_cpu.cpp.
+// A gateless expert (NativeFmt::relu2_cap > 0, a capped squared ReLU) is [up | down | suh_u svh_u suh_d svh_d].
+//
+// EXL3-INT8 (kusuriya-labs/shelf's variant, tools/convert/exl3_int8.py; fork-only), type id kExl3I8TypeBase + 2 K: the
+// same stream, states, vectors and blobs with another codebook and placement. A state s is the int8
+// q = (bytesum(s * 0x00DCD12D) - 509) >> 2 and the weight q * kExl3I8Scale; step t is input 8 (t / 128) + t % 8 and
+// output (t / 8) % 16 of its tile (kExl3I8Perm). exl3_supported() takes both codebooks; exl3_int8() tells them apart.
 #pragma once
 
 #include <cstddef>
@@ -29,20 +35,47 @@ inline constexpr float kExl3KBias = -10.3828125f;                 ///< fp16 0xc9
 inline constexpr float kExl3Offset = -0.0018157958984375f;        ///< 1534 k_inv + k_bias, exact
 inline constexpr float kExl3MinAmax = 0x1p-100f;                  ///< a block below it is exact zeros (the GPU's rule)
 
-/// Types kExl3TypeBase + 2 K for K = 1 .. 8 and 1.5 / 2.5 / 3.5.
+inline constexpr int kExl3I8TypeBase = 236;   ///< fork-only: 238..252, clear of upstream STQ_P1_W18 (217..227)
+inline constexpr uint32_t kExl3I8Mul = 0x00DCD12Du;
+inline constexpr int kExl3I8Bias = 509;
+inline constexpr float kExl3I8Scale = 0.027069091796875f;         ///< 4 * 887 / 2^17, exact
+
+/// A bitrate the format defines, in half bits: K = 1 .. 8 and 1.5 / 2.5 / 3.5.
+inline constexpr bool exl3_k2_ok(int k2) noexcept { return k2 >= 2 && k2 <= 16 && (k2 % 2 == 0 || k2 <= 7); }
+/// EXL3-INT8 types kExl3I8TypeBase + 2 K.
+inline bool exl3_int8(int type) noexcept {
+    return type >= kExl3I8TypeBase && type <= kExl3I8TypeBase + 16 && exl3_k2_ok(type - kExl3I8TypeBase);
+}
+/// Types kExl3TypeBase + 2 K (mul1) and kExl3I8TypeBase + 2 K (EXL3-INT8), K = 1 .. 8 and 1.5 / 2.5 / 3.5.
 inline bool exl3_supported(int type) noexcept {
+    if (exl3_int8(type)) return true;
     if (type < kExl3TypeBase + 2 || type > kExl3TypeBase + 16) return false;   // before the subtraction: no overflow
-    const int k2 = type - kExl3TypeBase;
-    return k2 % 2 == 0 || k2 <= 7;
+    return exl3_k2_ok(type - kExl3TypeBase);
 }
 /// The bitrate in half-bit units (2 K); 0 for any other type.
-inline int exl3_k2(int type) noexcept { return exl3_supported(type) ? type - kExl3TypeBase : 0; }
+inline int exl3_k2(int type) noexcept {
+    return exl3_int8(type) ? type - kExl3I8TypeBase : exl3_supported(type) ? type - kExl3TypeBase : 0;
+}
 /// Bytes of a matrix's trellis.
 inline size_t exl3_matrix_bytes(int type, int64_t n_in, int64_t n_out) noexcept {
     return (size_t) (n_in * n_out * exl3_k2(type) / 16);
 }
 /// Bytes of an expert blob's six fp16 vectors.
 inline size_t exl3_vec_bytes(int64_t n_embd, int64_t n_ff) noexcept { return (size_t) (6 * (n_embd + n_ff)); }
+/// Bytes of a gateless expert blob's four fp16 vectors (suh_u svh_u suh_d svh_d).
+inline size_t exl3_vec_bytes_gateless(int64_t n_embd, int64_t n_ff) noexcept { return (size_t) (4 * (n_embd + n_ff)); }
+/// Bytes from the vectors' start to suh_d (svh_d follows it, 2 n_ff bytes on).
+inline size_t exl3_suh_d_off(int64_t n_embd, int64_t n_ff, bool gateless) noexcept {
+    return (size_t) ((gateless ? 2 : 4) * (n_embd + n_ff));
+}
+/// The EXL3-INT8 code of a state: (bytesum(state * 0x00DCD12D) - 509) >> 2, -128 .. 127.
+inline int exl3_i8_q(uint32_t state) noexcept {
+    const uint32_t x = (state & 0xffffu) * kExl3I8Mul;
+    const int s = (int) ((x & 0xff) + ((x >> 8) & 0xff) + ((x >> 16) & 0xff) + (x >> 24));
+    return (s - kExl3I8Bias) >> 2;   // an arithmetic shift: the floor
+}
+/// EXL3-INT8's step -> tile element (input * 16 + output).
+extern const uint8_t kExl3I8Perm[256];
 
 enum class Exl3Isa : int { scalar = 0, avx2 = 1, avx512 = 2, neon = 3 };
 Exl3Isa exl3_isa();
@@ -118,7 +151,7 @@ inline constexpr int kStqPairW18Window = 18;
 // A v8 plan groups by type, so equal rates with different windows need separate buckets.
 inline constexpr int kStqPairRateCount = (kStqPairMaxN - kStqPairMinN) / 2 + 1 +
                                          (kStqPairW18MaxN - kStqPairW18MinN) / 2 + 1;
-inline constexpr int kExl3MaxRateBuckets = 11 + kStqPairRateCount;  // 8 integer and 3 fractional EXL3 rates
+inline constexpr int kExl3MaxRateBuckets = 22 + kStqPairRateCount;  // 11 mul1 + 11 EXL3-INT8 + PAIR1 rates
 
 /// Whether `type` is a W18 PAIR1 id (217..227).
 inline bool stq_pair_is_w18(int type) noexcept {
@@ -241,6 +274,9 @@ void rows_avx2(int k2, const uint8_t* w, int n_in, const Exl3Act* const* a, int 
 void rows_avx2_base(int k2, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0, int r1);
 void rows_avx2_vnni(int k2, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0, int r1);
 void rows_avx512(int k2, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0, int r1);
+// EXL3-INT8 rows (exl3_i8_avx512.cpp): the same integers and float chain as rows_i8_scalar in exl3_cpu.cpp
+void rows_i8_avx512(int k2, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0,
+                    int r1);
 // the same values as the plain C++ in exl3_cpu.cpp
 void prep_avx2(const float* x, const uint8_t* suh_f16, int n, Exl3Act& a);
 void prep_stq_avx2(const float* x, const uint8_t* suh_f16, int b0, int b1, Exl3Act& a);
