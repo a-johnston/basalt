@@ -21,6 +21,7 @@ import arch as A  # noqa: E402
 import convert  # noqa: E402
 import model_sections as S  # noqa: E402
 from gguf_reader import TensorInfo  # noqa: E402
+from gguf_writer import GGUFWriter  # noqa: E402
 from model_file import ModelFile, ModelWriter  # noqa: E402
 
 KV = {"qwen4exp.ssm.state_size": 8, "qwen4exp.ssm.group_count": 2, "qwen4exp.ssm.time_step_rank": 4,
@@ -65,6 +66,53 @@ class SplitMergedTest(unittest.TestCase):
     def test_flash_nexts_unmerged_tensors_are_untouched(self):
         t = [TensorInfo("blk.0.attn_qkv.weight", [64, 48], 8, "Q8_0", 0), TensorInfo("blk.0.attn_gate.weight", [64, 32], 8, "Q8_0", 99)]
         self.assertEqual(set(self.split(t)), {"blk.0.attn_qkv.weight", "blk.0.attn_gate.weight"})
+
+
+class StandalonePleTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+
+    def write(self, name, *, ple=False, width=128, rows=2, extra=None):
+        w = GGUFWriter()
+        w.add("general.architecture", "qwen4exp")
+        w.add("general.name", name)
+        w.add("qwen4exp.embedding_length_per_layer_input", width)
+        w.add("qwen4exp.ple.head_offsets", [0, 1])
+        for k, v in (extra or {}).items():
+            w.add(k, v)
+        if ple:
+            w.add_raw("per_layer_token_embd.weight", [128, rows], "Q8_0", bytes(136 * rows))
+        else:
+            w.add_raw("output.weight", [32, 2], "Q8_0", bytes(68))
+        return w.write(self.dir / f"{name}.gguf")
+
+    def test_companion_contributes_only_its_tensor(self):
+        main = self.write("main", extra={"prism.hadamard.version": 1, "agention.trellis.state_bits": 15})
+        table = self.write("ple", ple=True)
+        src = S.SourceModel([main, table])
+        self.assertEqual([g.metadata["general.name"] for g in src.files], ["main"])
+        self.assertEqual(src.files[0].metadata["prism.hadamard.version"], 1)
+        self.assertEqual(src.abs_range("per_layer_token_embd.weight")[::2], (table, 272))
+
+    def test_companion_must_agree_on_row_geometry(self):
+        table = self.write("ple", ple=True, width=160)
+        with self.assertRaisesRegex(S.ConvertError, "metadata does not match"):
+            S.SourceModel([self.write("main"), table])
+
+    def test_companion_cannot_replace_a_table_already_in_the_model(self):
+        with self.assertRaisesRegex(S.ConvertError, "duplicate tensor per_layer_token_embd.weight"):
+            S.SourceModel([self.write("main", ple=True), self.write("ple", ple=True)])
+
+    def test_companion_cannot_silently_drop_hadamard_metadata(self):
+        table = self.write("ple", ple=True, extra={"prism.hadamard.version": 1})
+        with self.assertRaisesRegex(S.ConvertError, "cannot carry Hadamard metadata"):
+            S.SourceModel([self.write("main"), table])
+
+    def test_unknown_transform_metadata_is_still_refused(self):
+        with self.assertRaisesRegex(S.ConvertError, "unsupported GGUF metadata"):
+            S.SourceModel([self.write("main", extra={"prism.hadamard.unknown_transform": "test"})])
 
 
 class FakeFile:

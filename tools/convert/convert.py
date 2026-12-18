@@ -22,7 +22,8 @@
         [--name NAME] [--workers N] [--force]
 
 Inputs
-  --gguf FILE        the model's GGUF: shard 1 of a split model (the others are found beside it) or --gguf per shard
+  --gguf FILE        the model's GGUF: shard 1 of a split model (the others are found beside it) or --gguf per shard.
+                     For qwen4exp with a separate PLE GGUF, list all model shards, then --gguf PLE.gguf.
   --sections-from BASE.basalt  with --gguf: the drafter, DSpark and vision sections are copied from BASE byte for byte
                      (BASE's vocabulary must be the GGUF's; an unused id may be [PADn] in one and <|reserved_token_n|> in
                      the other); replaces --mmproj, --mtp-*, --draft-vocab and --dspark. A tensor with a section of its own
@@ -389,6 +390,8 @@ def convert(a) -> None:
             if experts is not None:
                 job.chunks("experts", experts.chunks(), experts.total)
                 job.bytes("experts.layout", experts.layout_text())
+                if experts.hadamard is not None:
+                    job.bytes("experts.hadamard", experts.hadamard)
             t = time.time()
             offs = w.add_parts("gguf", [(src, off, size) for _, src, off, size, _ in tensors], TENSOR_ALIGN)
             job._report("gguf", w.entries[-1][2], time.time() - t)

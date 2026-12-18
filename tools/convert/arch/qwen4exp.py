@@ -42,8 +42,33 @@ class Qwen4Exp(Arch):
     # the vision encoder reads the projector's matrices as BF16/F32, llama.cpp writes them as F16 (pack_vision)
     vision_projector_types = True
     # the PLE table comes from the `gguf` section, never the dense pool
-    not_in_dense = frozenset({"per_layer_token_embd.weight"})
+    ple_tensor = "per_layer_token_embd.weight"
+    not_in_dense = frozenset({ple_tensor})
+    extra_gguf_keys = frozenset({"agention.encoder", "agention.release", "agention.trellis.state_bits"}) | frozenset(
+        "prism.hadamard." + key for key in ("axis", "block_size", "inverse_weight_names", "sign_mode", "sign_values",
+                                            "sign_widths", "transform", "version", "weight_names"))
     sampling_kv = {"general.sampling.temp": 1.0, "general.sampling.top_p": 0.95, "general.sampling.top_k": 20}
+
+    def is_gguf_companion(self, main, candidate):
+        if ([t.name for t in candidate.tensors] != [self.ple_tensor] or
+                any(k.startswith("split.") for k in candidate.metadata)):
+            return False
+        from model_sections import ConvertError
+        if main.metadata.get("general.architecture") != self.name or candidate.metadata.get("general.architecture") != self.name:
+            raise ConvertError(f"{candidate.path.name}: a standalone PLE GGUF needs matching qwen4exp architectures")
+        if any(k.startswith("prism.hadamard.") for k in candidate.metadata):
+            raise ConvertError(f"{candidate.path.name}: a standalone PLE GGUF cannot carry Hadamard metadata")
+        # These keys define what each row means. The model's metadata stays authoritative.
+        prefix = f"{self.name}.ple."
+        keys = {k for g in (main, candidate) for k in g.metadata if k.startswith(prefix)}
+        width = f"{self.name}.embedding_length_per_layer_input"
+        for k in sorted(keys | {width}):
+            if k not in main.metadata or main.metadata[k] != candidate.metadata.get(k):
+                raise ConvertError(f"{candidate.path.name}: standalone PLE metadata does not match {k}")
+        t = candidate.tensors[0]
+        if len(t.shape) != 2 or t.shape[0] != main.metadata[width]:
+            raise ConvertError(f"{candidate.path.name}: standalone PLE tensor has the wrong row width")
+        return True
 
     def native(self, name, type_name):
         return self.form_of(name) is None or (re.fullmatch(r"blk\.\d+\.ple_key\.weight", name) is not None and type_name in NATIVE_PLE_KEY)

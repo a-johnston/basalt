@@ -182,16 +182,18 @@ def _working_set_cap(max_bytes):
 
 
 def parse_layout(text: bytes):
-    """-> {layer: (gate_type, up_type, down_type, offset, blob)}, n_expert, total"""
+    """-> {layer: (gate_type, up_type, down_type, offset, blob)}, n_expert, total, hadamard"""
     lines = text.decode("utf-8").splitlines()
-    m = re.search(r"\(n_expert (\d+), total (\d+)\)", lines[0])
+    m = re.search(r"\(n_expert (\d+), total (\d+)(, hadamard)?\)", lines[0]) if lines else None
+    if m is None:
+        raise S.ConvertError("invalid experts.layout header: expected expert count and total bytes")
     layers = {}
     for line in lines[1:]:
         if line.strip() and not line.startswith("#"):
             f = [int(x) for x in line.split()]
             ut = f[5] if len(f) >= 6 else f[1]
             layers[f[0]] = (f[1], ut, f[2], f[3], f[4])
-    return layers, int(m.group(1)), int(m.group(2))
+    return layers, int(m.group(1)), int(m.group(2)), bool(m.group(3))
 
 
 def parse_index(text: bytes) -> dict:
@@ -283,7 +285,13 @@ def _verify(pack: str, first_gguf, workers: int, max_ram: int | None, m, meta) -
 
     for pre in ("", "mtp/"):
         if pre + "experts.layout" in m.sections:
-            layers, n_exp, total = parse_layout(m.read(pre + "experts.layout"))
+            layers, n_exp, total, hadamard = parse_layout(m.read(pre + "experts.layout"))
+            if not pre:
+                folded = any("prism.hadamard.version" in g.metadata for g in src.files)
+                expected = S.Experts(src, layers).hadamard if folded else None
+                actual = m.read("experts.hadamard") if "experts.hadamard" in m.sections else None
+                if hadamard != folded or actual != expected:
+                    bad("experts.hadamard or its layout flag differs from the source GGUF")
             if total != m.section(pre + "experts")[1]:
                 bad(f"{pre}experts.layout totals {total} bytes, the section is {m.section(pre + 'experts')[1]}")
             for l, (gt, ut, dt, off, blob) in layers.items():

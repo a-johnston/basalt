@@ -24,6 +24,12 @@ class Arch:
     not_in_dense: frozenset = frozenset()
     # tensor name -> section that holds it alone (2 MiB aligned); such tensors are left out of `gguf`
     own_sections: dict[str, str] = {}
+    # Additional exact GGUF metadata keys this converter understands.
+    extra_gguf_keys: frozenset[str] = frozenset()
+
+    def is_gguf_companion(self, main, candidate) -> bool:
+        """Whether the final input is a standalone tensor file rather than a numbered model shard."""
+        return False
 
     def own_section_bytes(self, name, tensor):
         """Bytes of a tensor that gets a section of its own (default: the GGUF block geometry)."""

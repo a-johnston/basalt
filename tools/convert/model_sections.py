@@ -2,6 +2,7 @@
 
   dense / dense.index       float tensors in the form the engine reads, and the table of every non-expert tensor
   experts / experts.layout  per layer, n_expert blobs of [gate | up | down] rows, and where each layer starts
+  experts.hadamard          which layers' experts are Hadamard-folded and their sign vectors (prism.hadamard only)
   mtp/dense, mtp/dense.index, mtp/experts  the draft layer from the BF16 `mtp.*` tensors (tools/convert/mtp_fetch.py)
 
 Sections are produced as byte-chunk iterators for ModelWriter.add_chunks. Needs numpy.
@@ -171,24 +172,26 @@ class SourceModel:
             `size_of(name, tensor)`: the bytes the tensor occupies (default: the GGUF block geometry), which for an
             Engram table of type 43 (264 bytes a 256-value row) is not what the geometry says."""
         self.paths = [pathlib.Path(p) for p in paths]
-        self.files = [GGUFFile(p) for p in self.paths]
+        files = [GGUFFile(p) for p in self.paths]
         self.sizes = [p.stat().st_size for p in self.paths]
-        check_split(self.files)
-        arch_name = self.files[0].metadata.get("general.architecture")
+        arch_name = files[0].metadata.get("general.architecture")
         arch = for_architecture(arch_name)
+        # Only model shards contribute metadata; an optional companion contributes only its tensors.
+        self.files = files[:-1] if len(files) > 1 and arch.is_gguf_companion(files[0], files[-1]) else files
+        check_split(self.files)
         allowed_prefixes = STANDARD_META_PREFIXES | {arch.name} | \
             ({name for name, registered in REGISTRY.items() if registered is arch}) | \
             ({arch_name} if isinstance(arch_name, str) and arch_name else set())
         foreign_arch_prefixes = set(REGISTRY) - allowed_prefixes
         warned_meta_prefixes = set()
-        for p, g in zip(self.paths, self.files):
+        for p, g in zip(self.paths, files):
             unknown_keys = []
             unknown_prefixes = set()
             for key in g.metadata:
                 prefix = key.split(".", 1)[0]
-                if prefix in allowed_prefixes:
+                if prefix in allowed_prefixes or key in arch.extra_gguf_keys:
                     continue
-                if prefix in foreign_arch_prefixes or prefix in UNSUPPORTED_META_PREFIXES:
+                if prefix in foreign_arch_prefixes or prefix in UNSUPPORTED_META_PREFIXES or key.startswith("prism.hadamard."):
                     unknown_keys.append(key)
                 else:
                     unknown_prefixes.add(prefix)
@@ -204,7 +207,7 @@ class SourceModel:
         self._handles: dict[pathlib.Path, object] = {}   # one raw read handle per shard, opened on first read
         self.where: dict[str, tuple] = {}
         self.short: set[str] = set()
-        for p, g, size in zip(self.paths, self.files, self.sizes):
+        for p, g, size in zip(self.paths, files, self.sizes):
             for t in g.tensors:
                 if EXPERT_ANY_RE.match(t.name) and not EXPERT_RE.match(t.name):
                     raise ConvertError(f"{p.name}: unsupported expert tensor {t.name}")
@@ -420,6 +423,78 @@ class Dense:
 
 
 # ------------------------------------------------------------------ experts
+HADAMARD_ROLE = re.compile(r"^blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight$")
+
+
+def hadamard_text(meta: dict, layout, n_embd: int, n_ff: int):
+    """prism.hadamard.* (routed experts stored in a block-Hadamard-rotated basis; the engine rotates their input
+        activations, include/basalt/kernels/cpu/hadamard.hpp) -> the `experts.hadamard` section's text, or None for a
+        model without the metadata.  Anything the engine cannot apply is refused: a folded weight run on unrotated
+        activations computes plausible garbage."""
+    if "prism.hadamard.version" not in meta:
+        return None
+    if int(meta["prism.hadamard.version"]) != 1:
+        raise ConvertError("unsupported prism.hadamard.version %s" % meta["prism.hadamard.version"])
+    block = int(meta.get("prism.hadamard.block_size", 0))
+    if block < 32 or block > 1024 or block & (block - 1):
+        raise ConvertError("prism.hadamard.block_size %r is not a power of two in [32, 1024]" % block)
+    if meta.get("prism.hadamard.transform") != "normalized-sylvester-walsh-hadamard":
+        raise ConvertError("unsupported prism.hadamard.transform %r" % meta.get("prism.hadamard.transform"))
+    if meta.get("prism.hadamard.axis") != "input-last-dimension":
+        raise ConvertError("unsupported prism.hadamard.axis %r" % meta.get("prism.hadamard.axis"))
+    mode = meta.get("prism.hadamard.sign_mode")
+    if mode not in ("identity", "explicit"):
+        raise ConvertError("unsupported prism.hadamard.sign_mode %r" % mode)
+    if meta.get("prism.hadamard.inverse_weight_names"):
+        raise ConvertError("prism.hadamard.inverse_weight_names (a rotated token embedding) is not supported: %s"
+                           % ", ".join(meta["prism.hadamard.inverse_weight_names"][:4]))
+    names = meta.get("prism.hadamard.weight_names") or []
+    if not names:
+        raise ConvertError("prism.hadamard.weight_names is empty")
+    roles = [0] * len(layout)
+    for name in names:
+        m = HADAMARD_ROLE.match(name)
+        if not m or int(m.group(1)) >= len(layout):
+            raise ConvertError("prism.hadamard folds %s; the engine rotates the routed experts' inputs only "
+                               "(blk.N.ffn_{gate,up,down}_exps)" % name)
+        bit = {"gate": 1, "up": 2, "down": 4}[m.group(2)]
+        if roles[int(m.group(1))] & bit:
+            raise ConvertError("duplicate prism.hadamard weight %s" % name)
+        roles[int(m.group(1))] |= bit
+    for l, r in enumerate(roles):
+        if bool(r & 1) != bool(r & 2):
+            raise ConvertError("layer %d: prism.hadamard folds only one of gate/up (they share one input)" % l)
+        bad = [t for t, on in ((layout[l][1], r & 3), (layout[l][2], r & 4)) if on and not 144 <= t <= 149]
+        if bad:
+            raise ConvertError("layer %d: a Hadamard-folded expert of type %d (the engine rotates the inputs of the "
+                               "trellis types 144-149 only)" % (l, bad[0]))
+    widths = {n_embd for r in roles if r & 3} | {n_ff for r in roles if r & 4}
+    if any(w % block for w in widths):
+        raise ConvertError("prism.hadamard block %d does not divide the expert widths %s" % (block, sorted(widths)))
+    lines = ["# basalt hadamard v1: prism.hadamard (normalized-sylvester-walsh-hadamard, input-last-dimension, "
+             "sign_mode %s)" % mode, "block %d" % block]
+    if mode == "explicit":
+        sw = [int(w) for w in meta.get("prism.hadamard.sign_widths") or []]
+        sv = [int(v) for v in meta.get("prism.hadamard.sign_values") or []]
+        if not sw or sum(sw) != len(sv) or any(w <= 0 or w % block for w in sw) or len(set(sw)) != len(sw):
+            raise ConvertError("prism.hadamard sign_widths / sign_values are inconsistent")
+        if any(v not in (1, -1) for v in sv):
+            raise ConvertError("prism.hadamard sign values must be +1/-1")
+        at, table = 0, {}
+        for w in sw:
+            table[w] = sv[at:at + w]
+            at += w
+        missing = sorted(widths - set(table))
+        if missing:
+            raise ConvertError("prism.hadamard has no sign vector for width(s) %s" % missing)
+        for w in sorted(table):
+            lines.append("signs %d %s" % (w, " ".join(str(v) for v in table[w])))
+    for l, r in enumerate(roles):
+        if r:
+            lines.append("layer %d %d %d %d" % (l, r & 1, (r >> 1) & 1, (r >> 2) & 1))
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
 class Experts:
     """The `experts` section and its `experts.layout`; each role is resolved by name in the shard that holds it."""
 
@@ -453,18 +528,27 @@ class Experts:
             self.layout.append((l, ts[0].type_id, ts[2].type_id, offset, blob, names, ts[1].type_id))
             offset += blob * self.n_expert
         self.total = offset
+        meta = {}
+        for g in model.files:
+            for k, v in g.metadata.items():
+                meta.setdefault(k, v)
+        t0 = [T[n] for n in self.layout[0][5]]
+        # `experts.hadamard`: Hadamard-folded experts (`hadamard` in the layout's header), None for every other model
+        self.hadamard = hadamard_text(meta, self.layout, int(t0[0].shape[0]), int(t0[2].shape[0]))
 
     def layout_text(self) -> bytes:
         """v5; v7 (a sixth column, the up rows' type) only when a layer's gate and up differ in type, so every other
-            model stays readable by engines from before v7."""
+            model stays readable by engines from before v7.  Hadamard-folded experts say `hadamard` after the totals,
+            which the engine requires with the experts.hadamard section."""
         mixed = any(gt != ut for _, gt, _, _, _, _, ut in self.layout)
+        flag = ", hadamard" if self.hadamard is not None else ""
         if not mixed:
-            head = ("# experts v5: layer gu_type d_type offset blob_bytes (n_expert %d, total %d)\n"
-                    % (self.n_expert, self.total))
+            head = ("# experts v5: layer gu_type d_type offset blob_bytes (n_expert %d, total %d%s)\n"
+                    % (self.n_expert, self.total, flag))
             return (head + "".join("%d %d %d %d %d\n" % (l, gt, dt, off, blob)
                                    for l, gt, dt, off, blob, _, _ in self.layout)).encode("utf-8")
-        head = ("# experts v7: layer gu_type d_type offset blob_bytes up_type (n_expert %d, total %d)\n"
-                % (self.n_expert, self.total))
+        head = ("# experts v7: layer gu_type d_type offset blob_bytes up_type (n_expert %d, total %d%s)\n"
+                % (self.n_expert, self.total, flag))
         return (head + "".join("%d %d %d %d %d %d\n" % (l, gt, dt, off, blob, ut)
                                for l, gt, dt, off, blob, _, ut in self.layout)).encode("utf-8")
 
