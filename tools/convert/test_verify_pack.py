@@ -183,7 +183,7 @@ class VerifyPackTest(unittest.TestCase):
     def test_tensor_comparison_reads_windows_without_retaining_file_maps(self):
         gguf, pack = self._build_pack("bounded")
         m = ModelFile(str(pack))
-        layers, _, _ = verify_pack.parse_layout(m.read("experts.layout"))
+        layers, _, _, _ = verify_pack.parse_layout(m.read("experts.layout"))
         _, _, _, off, blob = layers[0]
         bad_pack = self.t / "bad_window.basalt"
 
@@ -260,7 +260,7 @@ class VerifyPackTest(unittest.TestCase):
         self.assertTrue(ok, out)
 
         m = ModelFile(str(pack))
-        layers, n_exp, _ = verify_pack.parse_layout(m.read("experts.layout"))
+        layers, n_exp, _, _ = verify_pack.parse_layout(m.read("experts.layout"))
         _, _, _, layer_off, blob = layers[0]
         self.assertEqual(n_exp, N_EXPERT)
         per_gate = 2 * 176
@@ -472,7 +472,7 @@ class BoundedPathTest(unittest.TestCase):
             meta = json.loads(m.read("meta"))
             rows = verify_pack.parse_index(m.read("dense.index"))
             conv = "blk.0.ffn_gate_inp.weight"
-            layers, _, _ = verify_pack.parse_layout(m.read("experts.layout"))
+            layers, _, _, _ = verify_pack.parse_layout(m.read("experts.layout"))
             ple = meta["tensors"]["per_layer_token_embd.weight"]
             flips = {
                 "gguf-start": ("gguf", ple["offset"]),
