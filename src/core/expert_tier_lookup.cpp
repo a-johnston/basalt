@@ -5,6 +5,7 @@
 
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/log.hpp"
+#include "basalt/platform/memory.hpp"
 #include "expert_tier_internal.hpp"
 
 #include <algorithm>
@@ -307,6 +308,11 @@ bool ExpertTier::retain_staged(int layer, int e, const uint8_t* staged, const st
         break;
     }
     return true;
+}
+
+void ExpertTier::prefetch_file(int layer, int e) const {
+    if (ram_idx_[(size_t) layer * n_expert_ + e] >= 0 || file_.data() == nullptr) return;
+    platform::advise_willneed(file_.data() + blob_off_at(layer, e), blob_bytes_at(layer, e));
 }
 
 int ExpertTier::home_card(int layer, int e) const {

@@ -308,6 +308,10 @@ public:
     /// The host bytes of (layer, e): its RAM place (possibly pageable), else the mapped file when it holds experts; null when
     /// neither has it (it is on a card).
     const uint8_t* host_blob(int layer, int e) const;
+    /// Asks the OS for (layer, e)'s bytes in the mapped file ahead of a copy from them, when it has no RAM place: just its
+    /// pages, so the copy's faults find them read and take none of the experts beside it with them (a fault reads around
+    /// itself, and the neighbours of a scattered expert are mostly in RAM or on the card).
+    void prefetch_file(int layer, int e) const;
     /// The RAM bytes of (layer, e) only when the tier has confirmed CUDA pinning for that layer, else null.
     const uint8_t* pinned_blob(int layer, int e) const;
     /// The expert's bytes in the RAM tier, page-locked or not; null when it is not there (the mapped file's are not).
