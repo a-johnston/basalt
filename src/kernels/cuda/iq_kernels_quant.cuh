@@ -73,5 +73,68 @@ __global__ void swiglu_entries_kernel(const float* __restrict__ gate, const floa
     h[i] = (g / (1.0f + __expf(-g))) * up[i];
 }
 
+// APR (prism.hadamard): y = H_block (signs * x) per block of each row, block = blockDim.x (a power of two <= 1024),
+// one thread block per (row, row block): blockIdx.x the row, as prompt chunks have more rows than gridDim.y takes.
+// The butterflies are the CPU's (hadamard.cpp) in the same order, so the rotated values are the same floats.
+// One block's butterflies in shared memory: thread i holds value i on entry and returns its unscaled transform.
+__device__ __forceinline__ float hadamard_block_sm(float v, float* hbuf, int i, int n) {
+    hbuf[i] = v;
+    for (int len = 1; len < n; len <<= 1) {
+        __syncthreads();
+        if ((i & len) == 0) {
+            const float a = hbuf[i], c = hbuf[i + len];
+            hbuf[i] = a + c;
+            hbuf[i + len] = a - c;
+        }
+    }
+    __syncthreads();
+    return hbuf[i];
+}
+template<typename T> __device__ __forceinline__ float ld_f(const T* p) { return (float) *p; }
+template<> __device__ __forceinline__ float ld_f<__half>(const __half* p) { return __half2float(*p); }
+template<typename T> __device__ __forceinline__ void st_f(T* p, float v) { *p = v; }
+template<> __device__ __forceinline__ void st_f<__half>(__half* p, float v) { *p = __float2half(v); }
+template<typename T>
+__global__ void hadamard_rows_kernel(const T* __restrict__ x, T* __restrict__ y, int64_t width,
+                                     const float* __restrict__ signs, float scale) {
+    extern __shared__ float hbuf[];
+    const int n = blockDim.x, i = threadIdx.x;
+    const int64_t col = (int64_t) blockIdx.y * n + i, at = (int64_t) blockIdx.x * width + col;
+    float v = ld_f<T>(x + at);
+    if (signs) v *= signs[col];
+    st_f<T>(y + at, __fmul_rn(hadamard_block_sm(v, hbuf, i, n), scale));
+}
+
+// hadamard_rows_kernel then quantize_q8_1_kernel in one pass: a block of 32 | block values is whole q8_1 blocks.
+// The rotated value is rounded on its own (__fmul_rn) before q8_1_store, as it was when it went through memory.
+__global__ void hadamard_q8_1_rows_kernel(const float* __restrict__ x, int64_t width, const float* __restrict__ signs,
+                                          float scale, block_q8_1* __restrict__ y) {
+    extern __shared__ float hbuf[];
+    const int n = blockDim.x, i = threadIdx.x;
+    const int64_t col = (int64_t) blockIdx.y * n + i, at = (int64_t) blockIdx.x * width + col;
+    float v = x[at];
+    if (signs) v *= signs[col];
+    q8_1_store(__fmul_rn(hadamard_block_sm(v, hbuf, i, n), scale), y, at);
+}
+
+// swiglu_q8_1_entries_kernel for Hadamard-folded down weights: SwiGLU, H_block (signs * h), q8_1, over the call's
+// own entries (blockIdx.x: entry grp_start[0] + x; blockIdx.y: the block of n_ff).  The values are
+// swiglu_entries_kernel's, hadamard_rows_kernel's and quantize_q8_1_kernel's.
+__global__ void swiglu_hadamard_q8_1_entries_kernel(const float* __restrict__ gate, const float* __restrict__ up,
+                                                    const int32_t* __restrict__ grp_start,
+                                                    const int32_t* __restrict__ n_groups, int n_ff,
+                                                    const float* __restrict__ signs, float scale,
+                                                    block_q8_1* __restrict__ hq) {
+    extern __shared__ float hbuf[];
+    const long long e = (long long) grp_start[0] + blockIdx.x;
+    if (e >= grp_start[*n_groups]) return;
+    const int n = blockDim.x, i = threadIdx.x, col = (int) blockIdx.y * n + i;
+    const long long at = e * n_ff + col;
+    const float g = gate[at];
+    float v = __fmul_rn(g / (1.0f + __expf(-g)), up[at]);
+    if (signs) v *= signs[col];
+    q8_1_store(__fmul_rn(hadamard_block_sm(v, hbuf, i, n), scale), hq, at);
+}
+
 }  // namespace
 }  // namespace basalt::kernels

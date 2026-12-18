@@ -647,7 +647,8 @@ bool PeerExperts::add_adapters(const kernels::NativeExpertLayout& L, bool tile, 
 }
 
 bool PeerExperts::launch_layout(int64_t layer, const kernels::NativeExpertLayout& L, const float* x, const int32_t* ids,
-                                int64_t n_tok, int64_t k, const int32_t* kind, std::string& err, float* out) {
+                                int64_t n_tok, int64_t k, const int32_t* kind, std::string& err, float* out,
+                                int gu_block, const float* gu_signs) {
     const bool direct = out != nullptr;
     launched_direct_ = false;
     launched_rows_ = 0;
@@ -683,7 +684,8 @@ bool PeerExperts::launch_layout(int64_t layer, const kernels::NativeExpertLayout
         tile_experts(L, (int) n_expert_, dm, rows, d_q8_, d_scratch_, d_out_, s);
         if (!add_adapters(L, true, d_meta_, n_tok * k, ids, k, rows, err)) return false;
     } else {
-        basalt::kernels::quantize_q8_1_rows(d_x_, n_tok, n_embd_, d_q8_, s, lead_fm_);
+        if (gu_block > 0) basalt::kernels::hadamard_q8_1_rows(d_x_, n_tok, n_embd_, gu_block, gu_signs, d_q8_, s);
+        else basalt::kernels::quantize_q8_1_rows(d_x_, n_tok, n_embd_, d_q8_, s, lead_fm_);
         const bool dep_prev = basalt::kernels::native_grouped_set_dependents(false);
         basalt::kernels::native_expert_grouped(L, dm.ptr, dm.start, dm.count, dm.dst, dm.tok, groups, rows, d_q8_,
                                                d_scratch_, d_out_, s);

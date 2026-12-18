@@ -8,6 +8,8 @@
 //   3. v7's sixth column, the up rows' type: a mixed layer's offsets and sizes, a missing column and a mix that
 //      cannot share a layer refused.
 //   4. Tensor mode's halves: a copy leaves the process-wide layout whole, and halving that layout gives the same copy.
+//   5. The text index orders rows by layer, checks the stride, and refuses newer versions.
+#include "basalt/artifact/expert_layout.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
@@ -17,6 +19,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
 
 using basalt::kernels::cpu::ExpertLayout;
 
@@ -119,6 +122,10 @@ void refusals() {
     check(!load(layout(5, blob, "").substr(0, layout(5, blob, "").rfind("1 12 7")), 2, 512, err),
           "a missing layer is refused");
     check(!load(layout(5, blob + 8, ""), 2, 512, err), "a blob size that does not match the formats is refused");
+    const std::string gap = "# experts v5\n0 12 7 0 " + std::to_string(blob) + "\n1 12 7 " + std::to_string(2 * blob + 8) +
+                            " " + std::to_string(blob) + "\n";
+    check(!load(gap, 2, 2, err) && err.find("not contiguous") != std::string::npos,
+          "the native layer table refuses a gap even though all rows are present");
     check(!load("# experts v5: x\n0 12 seven 0 1\n", 1, 512, err), "a malformed line is refused");
 }
 
@@ -144,6 +151,56 @@ void mixed() {
     check(!c::native_fmt(22, 42, 2560, 640, x, err, 0.f, 42) && !c::native_fmt(40, 40, 2560, 640, x, err, 0.f, 22) &&
               !c::native_fmt(22, 42, 2560, 640, x, err, 0.f, 8),
           "Q2_0, NVFP4 or another activation format beside a different type is refused");
+}
+
+// ---- 4. Hadamard-folded experts: the header's flag and the experts.hadamard section come together
+void folded() {
+    namespace c = basalt::kernels::cpu;
+    std::string err;
+    c::NativeFmt t;
+    if (!c::native_fmt(148, 149, 2560, 640, t, err)) {
+        check(false, "TQP6/TQP7 native format: " + err);
+        return;
+    }
+    const std::string b = std::to_string(t.bytes), total = std::to_string(4 * t.bytes);
+    const std::string lines = "0 148 149 0 " + b + "\n1 148 149 " + std::to_string(2 * t.bytes) + " " + b + "\n";
+    const std::string flagged = "# experts v5: x (n_expert 2, total " + total + ", hadamard)\n" + lines;
+    const std::string plain = "# experts v5: x (n_expert 2, total " + total + ")\n" + lines;
+    const std::string had = "# basalt hadamard v1\nblock 128\nlayer 0 1 1 1\nlayer 1 1 1 1\n";
+    auto load_had = [&](const std::string& text, const std::string& h) {
+        err.clear();
+        return c::expert_layout_load_text(text, 2, 512, err, 2560, 640, 0.f, h);
+    };
+    check(load_had(flagged, had) && c::expert_layout().fmt[1].had_gu && c::expert_layout().fmt[1].had_d &&
+              c::expert_layout().fmt[1].had_block == 128,
+          "a flagged layout with its section folds every layer" + (err.empty() ? "" : ": " + err));
+    check(!load_had(flagged, ""), "a flagged layout without the section is refused");
+    check(!load_had(plain, had), "the section beside a layout without the flag is refused");
+    check(load_had(plain, "") && !c::expert_layout().fmt[0].had_gu, "neither: nothing is folded");
+}
+
+void shared_index() {
+    namespace a = basalt::artifact;
+    using basalt::kernels::cpu::expert_layout;
+    const int64_t before = expert_layout().n_expert;
+    a::ExpertLayoutIndex index;
+    std::string err;
+    auto parse = [&](const std::string& text) {
+        err.clear();
+        return a::parse_expert_layout(text, 2, 512, index, err);
+    };
+    check(parse("# experts v5: layers (n_expert 2, total 88)\r\n1 12 7 48 20\r\n0 12 7 0 24\r\n") &&
+              index.n_expert == 2 && index.rows.size() == 2 && index.rows[0].offset == 0 &&
+              index.rows[1].offset == 48 && index.rows[1].gu_type == 12 && index.rows[1].d_type == 7,
+          "v5 keeps one entry per layer in layer order");
+    const std::string old_v8 = "# experts v8: experts (n_expert 2)\n0 0 164 166 0 24\n";
+    check(!parse(old_v8) && err.find("v8") != std::string::npos,
+          "the per-layer index refuses v8");
+    check(!load(old_v8, 2, 512, err) && expert_layout().n_expert == before,
+          "the native loader refuses the incompatible old v8 layout without replacing its installed layout");
+    check(!parse("# experts v5 (n_expert 2)\n0 12 7 0 9223372036854775808\n1 12 7 0 24\n") &&
+              err.find("overflow") != std::string::npos,
+          "v5 refuses an overflowing layer stride");
 }
 
 // ---- 4. v8: per-expert types and sizes (STQ-Trellis mixed bitrates)
@@ -265,7 +322,9 @@ int main(int argc, char** argv) {
     }
     real_layouts(argv[1]);
     refusals();
+    folded();
     mixed();
+    shared_index();
     per_expert();
     halves();
     std::printf(g_fail ? "expert_layout_test: %d FAILED\n" : "expert_layout_test: all passed\n", g_fail);

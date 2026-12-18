@@ -110,8 +110,11 @@ const ExpertLayout& expert_layout();
 /// inside `0..n_expert-1`.  A layer without `e` lines is uniform (every expert `max_blob_bytes`, the v7 path).  The
 /// offsets are the running sum of the blob sizes from the layer's `offset`, and `total` is their exact sum.
 /// `n_embd` / `n_ff` / `swiglu_limit`: the model's expert geometry.
+/// `hadamard`: the `experts.hadamard` section's text (hadamard.hpp), empty when the model has none.  The layout's
+/// header says `hadamard` after its totals exactly when the model has one, so folded experts never run unrotated.
 bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t n_expert, std::string& err,
-                             int64_t n_embd, int64_t n_ff, float swiglu_limit = 0.f);
+                             int64_t n_embd, int64_t n_ff, float swiglu_limit = 0.f,
+                             const std::string& hadamard = std::string());
 /// The layout of a model with no routed experts (a dense model): `n_layers` layers, no expert, every blob 0 bytes, nothing native.
 void expert_layout_none(int64_t n_layers);
 /// `full` with n_ff halved (512 -> 256) in `half`, the process-wide layout untouched; refuses what `expert_layout_halve_ff` does.

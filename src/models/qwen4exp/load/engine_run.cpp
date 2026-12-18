@@ -393,10 +393,12 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             basalt::log::info("basalt generate", "dense model: %lld layers, feed-forward width %lld, no experts", (long long) g0.n_layers,
                               (long long) g0.n_ff);
         }
-        std::vector<uint8_t> text;
+        std::vector<uint8_t> text, had;
         bool layout_ok = g0.dense() || (basalt::core::read_range(srcs.experts_layout, text, err) &&
+                         (srcs.experts_hadamard.empty() || basalt::core::read_range(srcs.experts_hadamard, had, err)) &&
                          basalt::kernels::cpu::expert_layout_load_text(std::string(text.begin(), text.end()), g0.n_layers,
-                                                                       g0.n_expert, err, g0.n_embd, g0.n_ff));
+                                                                       g0.n_expert, err, g0.n_embd, g0.n_ff, 0.f,
+                                                                       std::string(had.begin(), had.end())));
         if (!layout_ok) {
             return fatal_start_error(err);
         }
@@ -542,7 +544,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 return true;
             });
         }
-        const double base = 0.55;
+        const double base = pcie_base_share();
         std::string how;
         // Host reads also consume memory bandwidth. Keep the final sample uncontended.
         const double bw = read.valid() ? link_gbps(false, &how, [&] { read.wait(); }) : link_gbps(o.reproducible, &how);

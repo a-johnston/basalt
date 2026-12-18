@@ -4,6 +4,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/loader.hpp"
+#include "basalt/core/on_device.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/core/window_clock.hpp"
 #include "basalt/platform/clock.hpp"
@@ -431,12 +432,9 @@ bool PeerExperts::launch(int64_t layer, const float* x, const int32_t* ids, int6
         return false;
     }
     const auto& f = lay.fmt[(size_t) layer];
-    auto L = basalt::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.swiglu_limit, f.up_type);
-    L.gate_softcap = f.gate_softcap;
-    L.up_softcap = f.up_softcap;
-    L.gelu = f.gelu;
-    if (f.relu2_cap > 0.f) basalt::kernels::native_expert_gateless(L, f.relu2_cap);
-    return launch_layout(layer, L, x, ids, n_tok, k, kind, err, out);
+    const OnDevice on(f.had_gu || f.had_d ? device_ : -1);
+    return launch_layout(layer, basalt::kernels::native_expert_layout(f), x, ids, n_tok, k, kind, err, out,
+                         f.had_gu ? f.had_block : 0, basalt::kernels::native_expert_gu_signs(f));
 }
 bool PeerExperts::idle(std::string& err) {
     const auto t0 = std::chrono::steady_clock::now();

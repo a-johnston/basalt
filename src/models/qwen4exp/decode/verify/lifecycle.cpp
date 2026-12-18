@@ -490,6 +490,12 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         else { cudaMemset(prof_, 0, np * 8); prof_h_.assign(np, 0); }
     }
     carve((uint8_t*) arena_, g, ss.k, max_t);
+    // Resolve device sign vectors before graph capture.
+    for (const auto& f : basalt::kernels::cpu::expert_layout().fmt) {
+        if (!f.had_gu && !f.had_d) continue;
+        basalt::kernels::native_expert_layout(f);
+        basalt::kernels::native_expert_gu_signs(f);
+    }
     if (v8_descs_ != nullptr) {
         const auto& lay = basalt::kernels::cpu::expert_layout();
         std::vector<basalt::kernels::Exl3ExpertDesc> hd((size_t) g.n_layers * (size_t) g.n_expert);

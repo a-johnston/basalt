@@ -182,8 +182,11 @@ public:
     bool launch(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
                 std::string& err, float* out = nullptr);
     /// `launch` for a model that states its own layout: the entries i with kind[i] == 2 of `layer`, whose blobs the layout describes.
+    /// `gu_block` > 0: the gate/up are Hadamard-folded, so x is rotated in blocks of it (device signs `gu_signs`) as it is
+    /// quantized.
     bool launch_layout(int64_t layer, const kernels::NativeExpertLayout& L, const float* x, const int32_t* ids, int64_t n_tok,
-                       int64_t k, const int32_t* kind, std::string& err, float* out);
+                       int64_t k, const int32_t* kind, std::string& err, float* out, int gu_block = 0,
+                       const float* gu_signs = nullptr);
     /// What `launch` adds to its rows after the down product: the layer's column of the table on this card, and each token's adapter
     /// (host; -1: none). Holds until the next call; needs open_adapters. For native formats with the plain SwiGLU.
     struct RowAdapters {

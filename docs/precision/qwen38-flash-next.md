@@ -28,6 +28,8 @@ build. Geometry: 2560 hidden, 4 hyper-connection streams, 48 layers (36 GDN, 12 
 | Routed experts (GGUF packs) | GGUF blocks, byte for byte; mixed types across layers, and within one (UD-IQ1_S: IQ2_S gate, IQ2_XXS up) | q8_1 activations, dp4a or int8 mma, fp32 scales |
 | Routed experts (NVFP4) | NVIDIA's E2M1 codes and UE4M3 scales, 4.5 bits/weight; FP32 tail `{s_gate, s_up, s_down}` | q8_1 activations, exact int32 per 16-value sub-block, fp32 scales; tails applied in fp32 |
 | Routed experts ([EXL3 packs](exl3.md)) | Checkpoint mul1 trellises and fp16 sign-and-scale vectors | fp32 Hadamard transforms per expert and matrix. The GPU uses fp16 hi/lo activations and fp32 MMA sums. The CPU uses int16 activations and int32 block sums. |
+| Routed experts (APR trellis packs) | TQ2_T, TQK6/7, TQP5/6/7 (ggml 144-149): per 128 weights an fp16 scale and K-bit trellis steps, each state hashed to a point of a 2048-point fp16 codebook | int8 codebook (scale 3.984375/127), dp4a against q8_1, exact int32 per lane, fp32 scales |
+| Hadamard-folded experts (`experts.hadamard`) | stored weight W diag(s) H_128^T | H_128 (s ⊙ x) and H_128 (s ⊙ h) in fp32 (the CPU in the same butterfly order), then q8_1; the device-planned MoE tail is off for folded layers |
 | Dense projections (attention, GDN qkv/z/out, QSA) | Q8_0 (or Q6_K in the NVFP4 pack; Q4_K/Q5_K/Q6_K in others) | q8_1 activations, int8 tensor-core dot, exact int32 per 32 block |
 | Router, GDN alpha/beta, indexer, PLE key/value | BF16 as stored | fp32 activations and sums |
 | Hyper-connections | int8 copy, one fp16 scale per 32 inputs (`hc8`); the hc read takes fp32 activations | fp32 sums; the up product uses fp16 hi/lo mma |
@@ -48,6 +50,10 @@ which experts sit where changes the last bits. Pin `--adapt-swaps 0 --peer-adapt
 place their experts the same way. Both settings return prompt loans before decode, so a copy's completion time does not pick the
 expert tier. This changes which path computes an expert, not the arithmetic of either path.
 
+Trellis experts on the CPU take Q8_0 activations (rotated first on folded layers) against an int16 codebook at scale 2^13 (exact from
+magnitude 2^-3, within 2^-14 below), exact int32 sums per 32 weights and four fp32 accumulators in a fixed order: scalar, AVX2, AVX-512
+and every token-group size give the same bits (`tq_expert_parity`).
+
 ### Prefill
 
 Prefill is a different computation from decode: fp16 and BF16 GEMMs, int8 MMQ, and FP4 tensor cores for NVFP4 experts. The gate
@@ -60,6 +66,7 @@ themselves have the same bits solo and batched ([greedy identity](quality.md#gre
 | Dense projections | fp16 weights and activations, cuBLAS, fp32 accumulate | fp16 activations |
 | Routed experts, MMQ | q8_1 activations, int8 mma | int8 activation rounding (every MMQ format) |
 | Routed experts, FP4 tensor cores (NVFP4, chunks of 1,024 or more) | E2M1 activations with a UE4M3 scale per 16 values and one fp32 scale per token; `mma kind::mxf4nvf4` | W4A4; numerics change against MMQ |
+| Routed experts, trellis types | dequantized to fp16 (codebook point times block scale), cuBLAS; folded layers rotate the gathered fp16 inputs and the fp16 SwiGLU output in fp32 | fp16 weights and activations |
 | Routed experts, fused int8 (native packs, chunks of 2,048 or more): IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, Q4_K or Q8_0 gate/up (uniform, plus IQ2_S+IQ2_XXS on v1), Q2_0, IQ4_NL or Q8_0 down (plus Q4_K down where 256 divides expert width) | weights decoded to their exact int8 values in the mma fragments, int8 activations, int32 dot products, fp32 scales and sums | the same int8 activation rounding as MMQ, summed in another order (rel RMS 3e-5 to 6e-5 against the earlier fused kernels) |
 | Routed experts, CPU pool (chunks under 2,048 tokens) | ggml dot products, the same as decode's RAM tier | the CPU rounding above |
 | Attention | int8 and fp16 KV: q and p in fp16, one fp16 mma, fp32 accumulate | output within 1.5e-3 of an FP64 reference |

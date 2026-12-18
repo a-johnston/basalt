@@ -159,6 +159,13 @@ const char* ggml_type_name(uint32_t t) {
     case 225: return "STQ_P1_W18_N60";
     case 226: return "STQ_P1_W18_N62";
     case 227: return "STQ_P1_W18_N64";
+    // APR trellis expert types (agention llama.cpp fork)
+    case 144: return "TQ2_T";
+    case 145: return "TQK6";
+    case 146: return "TQK7";
+    case 147: return "TQP5";
+    case 148: return "TQP6";
+    case 149: return "TQP7";
     default:
         return "?";
     }
@@ -291,6 +298,19 @@ bool block_geometry(uint32_t t, int& elems, int& bytes) {
         elems = 160;
         bytes = 2 + 20 * (int) (t - 180);
         return true;
+    // APR trellis types: 128 values = fp16 scale + 32 steps of K bits (K = 8 TQ2_T, 6 TQK6, 7 TQK7) or 64 steps
+    // of K bits (K = 5 TQP5, 6 TQP6, 7 TQP7)
+    case 144:
+    case 145:
+    case 146:
+    case 147:
+    case 148:
+    case 149: {
+        static constexpr int kStepBits[6] = { 32 * 8, 32 * 6, 32 * 7, 64 * 5, 64 * 6, 64 * 7 };
+        elems = 128;
+        bytes = 2 + kStepBits[t - 144] / 8;
+        return true;
+    }
     default:
         return false;
     }

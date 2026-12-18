@@ -7,6 +7,7 @@
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+#include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <cstring>
@@ -49,6 +50,9 @@ bool Prefill::Run::Chunk::Experts::Group::prepare_products() {
         }
     } else {
         gather_rows16(m.mixed_h, m.src_dev, m.Xs, T * K, N, m.cs);
+        if (lay.native && lay.fmt[(size_t) l].had_gu)
+            basalt::kernels::hadamard_rows_f16(m.Xs, T * K, N, lay.fmt[(size_t) l].had_block,
+                                              m.had_sx[(size_t) l], m.cs);
     }
     return true;
 }

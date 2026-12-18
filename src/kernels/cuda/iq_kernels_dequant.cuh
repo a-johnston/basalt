@@ -358,6 +358,39 @@ __device__ void dq_mxfp8(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     }
 }
 
+// APR trellis types: one 256-value call = two 128-blocks; thread tid decodes block tid/16, lane (tid/2)%8, values
+// 8(tid%2)..8(tid%2)+7 of the lane (4 codebook points: TQ2_T / TQK steps 2(tid%2)..+1, TQP steps 4(tid%2)..+3)
+template<int TY, typename dst_t>
+__device__ void dq_tq(const void* vx, int64_t ibs, dst_t* yy, int tid) {
+    const int blk = tid >> 4, l = (tid >> 1) & 7, half = tid & 1;
+    const auto* b = (const typename TqInfo<TY>::block_t*) vx + 2 * ibs + blk;
+    const float d = tq_h2f(b->d);
+    dst_t* y = yy + blk * 128 + 16 * l + 8 * half;
+    if constexpr (TqInfo<TY>::pair) {
+        uint32_t idx[8];
+        tq_lane_idx<TY>(b->qs, l, idx);
+        const uint32_t* lut = (const uint32_t*) tq_lut_f16;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const uint32_t p = lut[idx[4 * half + i]];
+            y[2 * i + 0] = cvt<dst_t>(d * tq_h2f(p & 0xFFFFu));
+            y[2 * i + 1] = cvt<dst_t>(d * tq_h2f(p >> 16));
+        }
+    } else {
+        uint32_t s[4];
+        tq_states4<TY>(b->qs, l, s);
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            float2 a, c;
+            tq_step(s[2 * half + i], a, c);
+            y[4 * i + 0] = cvt<dst_t>(d * a.x);
+            y[4 * i + 1] = cvt<dst_t>(d * a.y);
+            y[4 * i + 2] = cvt<dst_t>(d * c.x);
+            y[4 * i + 3] = cvt<dst_t>(d * c.y);
+        }
+    }
+}
+
 // Every type below must also be in is_iq() (BF16 and Q6_K: embed_type_supported): the host entry points refuse the others,
 // so the default is unreachable.
 template<typename dst_t>
@@ -384,6 +417,12 @@ __device__ __forceinline__ void dq_dispatch(int ty, const void* vx, int64_t ibs,
         case 7: dq_q5_1(vx, ibs, y, tid); break;
         case 6: dq_q5_0(vx, ibs, y, tid); break;
         case 8: dq_q8_0(vx, ibs, y, tid); break;
+        case 144: dq_tq<144>(vx, ibs, y, tid); break;
+        case 145: dq_tq<145>(vx, ibs, y, tid); break;
+        case 146: dq_tq<146>(vx, ibs, y, tid); break;
+        case 147: dq_tq<147>(vx, ibs, y, tid); break;
+        case 148: dq_tq<148>(vx, ibs, y, tid); break;
+        case 149: dq_tq<149>(vx, ibs, y, tid); break;
         case 30: dq_bf16(vx, ibs, y, tid); break;
         default: break;
     }

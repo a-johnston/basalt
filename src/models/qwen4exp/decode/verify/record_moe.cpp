@@ -65,7 +65,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                                        (const float*) v_.nat_xq_, v_.hit_scratch_, dst_buf, cs, gy);
             return;
         }
-        const NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type);
+        const NativeExpertLayout L = native_expert_layout(f);
         native_expert_grouped(L, gp, gs, gn, p_dst, p_tok, cap, cap,
                               v_.nat_xq_, v_.hit_scratch_, dst_buf, cs, gy);
         adapt_experts(l, 0, L, gs, gn, p_dst, v_.hit_scratch_, dst_buf);
@@ -90,7 +90,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     if (dm) {   // CUDA0's entries straight into their parts rows; the other tiers are read by the combine
         stamp(l, 19);
         const auto& f = lay.fmt[(size_t) l];
-        const NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type);
+        const NativeExpertLayout L = native_expert_layout(f);
         // the grouped call's activation: the layer input's float rows (the route kernel's xm) or the q8_1 rows, by the
         // layer's activation kind (as native_expert_act_rows)
         const void* gx = f.gu_act == basalt::kernels::cpu::kNativeActF32 ? (const void*) v_.mixed_ : (const void*) v_.nat_xq_;

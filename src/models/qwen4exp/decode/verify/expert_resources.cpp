@@ -95,7 +95,8 @@ bool Verifier::dm_init(std::string& err) {
         // A host-planned miss can run on the GPU over PCIe. The device plan always sends it to the CPU,
         // whose Q5_K dot rounds differently. Keep these pairs on the host plan unless both cards cover the model.
         if (f.d_type == 13 && (f.gu_type == 8 || f.gu_type == 13)) needs_coverage = true;
-        if (!dec_moe_layer_ok(f, peers || split)) why = "an expert format the kernels do not cover";
+        if (f.had_gu || f.had_d) why = "Hadamard-folded experts";
+        else if (!dec_moe_layer_ok(f, peers || split)) why = "an expert format the kernels do not cover";
         // a split stage with no peer keeps the 640-wide tail: its slot table covers its own cache. NVFP4 2048 x 512
         // joins when a peer card is present.
         else if (split && !peers && f.n_ff != 640) why = "an expert format the kernels do not cover";
@@ -205,7 +206,7 @@ bool Verifier::dm_init(std::string& err) {
         std::vector<NativeExpertLayout> ls((size_t) g.n_layers);
         for (int64_t l = 0; l < g.n_layers; ++l) {
             const auto& f = lay.fmt[(size_t) l];
-            ls[(size_t) l] = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type);
+            ls[(size_t) l] = native_expert_layout(f);
         }
         // the tensor-core experts: every layer NVFP4 2048 x 512 on the tiles (the main card's tile format), on every peer card
         // that holds their kernel; the rows are then f16 for all of them

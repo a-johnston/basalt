@@ -45,6 +45,7 @@ bool for_each_index_name(const basalt::core::FileRange& index, const std::functi
 bool arena_skip(const std::vector<std::string>& shards, const basalt::core::Json& meta, const basalt::core::PackFiles& pack,
                 std::set<std::string>& skip, std::string& err);
 int argmax(const std::vector<float>& v);
+double pcie_base_share();
 double pcie_frac_for_gbps(double gbps, double base);
 int adapt_swaps_for_gbps(double gbps, int base, int floor);
 int64_t stream_all_min_for_gbps(double gbps, int64_t base, int64_t cap);
