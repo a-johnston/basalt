@@ -654,6 +654,8 @@ private:
     cudaEvent_t qev_[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
     cudaStream_t ring_hi_ = nullptr;   // the MoE ring's stream at the greatest priority
     cudaEvent_t ev_ring_ = nullptr, ev_ring_join_ = nullptr;
+    cudaStream_t pf_s_ = nullptr;   // the PCIe groups' copy into staging, beside the VRAM groups, at the greatest priority
+    cudaEvent_t pf_fork_ = nullptr, pf_join_ = nullptr;
     cudaStream_t ple_s_ = nullptr;   // layer 1's PLE projections, from the window's start
     cudaStream_t ple_s2_ = nullptr;  // the value projection's, beside the key's
     cudaEvent_t ev_ple_fork_ = nullptr, ev_ple_join_ = nullptr, ev_ple_val_ = nullptr;
