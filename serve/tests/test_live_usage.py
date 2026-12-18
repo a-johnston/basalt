@@ -623,6 +623,15 @@ class UsageAndStatus(unittest.TestCase):
             req = urllib.request.Request(self.base + "/v1/models", headers={"Origin": "https://chat.example.com"})
             with urllib.request.urlopen(req, timeout=10) as r:
                 self.assertEqual(r.headers.get("Access-Control-Allow-Origin"), "https://chat.example.com")
+            # /props too, where a page detects Basalt; not the other llama.cpp routes
+            for path in ("/props", "/props/"):
+                req = urllib.request.Request(self.base + path, headers={"Origin": "https://chat.example.com"})
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    self.assertEqual(r.headers.get("Access-Control-Allow-Origin"), "https://chat.example.com", path)
+            self.assertEqual(self.preflight("/props")[1].get("Access-Control-Allow-Origin"), "https://chat.example.com")
+            req = urllib.request.Request(self.base + "/health", headers={"Origin": "https://chat.example.com"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                self.assertIsNone(r.headers.get("Access-Control-Allow-Origin"))
             self.svc.cors_origins = ["*"]
             self.assertEqual(self.preflight("/v1/messages", "https://any.example.com")[1]
                              .get("Access-Control-Allow-Origin"), "*")
@@ -650,6 +659,7 @@ class UsageAndStatus(unittest.TestCase):
         b = self.chat("/v1/chat/completions")
         u, t = b["usage"], b["timings"]
         self.assertEqual(u["prompt_tokens_details"]["cached_tokens"], ClockedEngine.REUSED)
+        self.assertEqual(u["completion_tokens_details"]["reasoning_tokens"], len("</think>"))   # the script's thinking
         self.assertEqual(t["cache_n"], ClockedEngine.REUSED)
         self.assertEqual(t["prompt_n"] + t["cache_n"], u["prompt_tokens"])
         self.assertEqual(t["predicted_n"], u["completion_tokens"])
@@ -659,6 +669,7 @@ class UsageAndStatus(unittest.TestCase):
     def test_openai_stream(self):
         last = self.chat("/v1/chat/completions", stream=True)[-1]
         self.assertEqual(last["usage"]["prompt_tokens_details"]["cached_tokens"], ClockedEngine.REUSED)
+        self.assertEqual(last["usage"]["completion_tokens_details"]["reasoning_tokens"], len("</think>"))
         self.assertEqual(last["timings"]["cache_n"], ClockedEngine.REUSED)
 
     def test_anthropic(self):

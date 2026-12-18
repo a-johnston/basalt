@@ -343,8 +343,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             return surface == "api" and page_origin(origin, self.headers.get("Host"), shared.host_names, web_port)
 
         def _cors(self):
-            """CORS headers, only for /v1/* and a listed origin or, with split ports, the server's own page."""
-            if not self.path.split("?")[0].startswith("/v1/"):
+            """CORS headers on /v1/* and /props, for listed origins or the server's own split-port page."""
+            path = self.path.split("?")[0]
+            if not (path.startswith("/v1/") or path.rstrip("/") == "/props"):
                 return
             origin = (self.headers.get("Origin") or "").rstrip("/")
             if "*" in shared.cors_origins:
