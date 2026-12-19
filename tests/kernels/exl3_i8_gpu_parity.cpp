@@ -5,7 +5,7 @@
 //     build/exl3_i8_gpu_parity --bench    the grouped decode of Mistral 5's experts: us per call, GB/s of weights
 //
 // Per expert form (EXL3-INT8 gateless at Mistral 5's geometry, 768 -> 4096 -> 768 at cap 16, every bitrate; EXL3-INT8
-// gated at 2560 x 640; mul1 gateless at 768 x 4096):
+// gated at 2560 x 640; mul1 gateless at 768 x 4096, every bitrate):
 // (a) native_expert_layout + native_expert_gateless agree with native_fmt + native_fmt_gateless;
 // (b) native_expert_act_rows + native_expert_grouped, several experts and up to 11 entries each, within a tolerance
 // of the expert in double (exl3_dequant_inner's exact codes, the transforms, the activation);
@@ -293,6 +293,11 @@ int main(int argc, char** argv) {
     failures += check_form({"int8 gated 3.0/3.5 bpw", I8 + 6, I8 + 7, 2560, 640, 0.f}, 502, s);
     failures += check_form({"mul1 gateless 3.0/3.5 bpw", cpu::kExl3TypeBase + 6, cpu::kExl3TypeBase + 7, 768, 4096, 16.f},
                            503, s);
+    std::vector<std::string> m1names;   // every mul1 rate, as an ExLlamaV3 export of Mistral 5 carries them (fork-only)
+    for (const int k2 : kRates) m1names.push_back("mul1 gateless " + bpw(k2) + " bpw");
+    for (size_t i = 0; i < std::size(kRates); ++i)
+        failures += check_form({m1names[i].c_str(), cpu::kExl3TypeBase + kRates[i], cpu::kExl3TypeBase + kRates[i], 768,
+                                4096, 16.f}, 600 + (unsigned) i, s);
     std::printf("exl3_i8_gpu_parity: %d failures\n", failures);
     return failures ? 1 : 0;
 }

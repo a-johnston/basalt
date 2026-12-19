@@ -404,6 +404,11 @@ int main(int argc, char** argv) {
     failures += parity("int8 gateless clamped", I8 + 6, I8 + 7, 768, 4096, 0.75f, 8.f, 301, false);
     failures += parity("mul1 gateless 3.0/3.5 bpw", cpu::kExl3TypeBase + 6, cpu::kExl3TypeBase + 7, 768, 4096, 16.f, 1.f,
                        302, false);
+    for (const int k2 : kRates) {   // every mul1 rate, as an ExLlamaV3 export of Mistral 5 carries them (fork-only)
+        const std::string n = "mul1 gateless " + bpw(k2) + " bpw";
+        failures += parity(n.c_str(), cpu::kExl3TypeBase + k2, cpu::kExl3TypeBase + k2, 768, 4096, 16.f, 1.f,
+                           320 + (unsigned) k2, false);
+    }
     failures += parity("int8 gated 3.0/3.5 bpw", I8 + 6, I8 + 7, 2560, 640, 0.f, 1.f, 303, false);
     std::printf("exl3_i8_cpu_parity: %d failures\n", failures);
     return failures ? 1 : 0;
