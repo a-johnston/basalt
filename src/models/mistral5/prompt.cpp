@@ -184,7 +184,7 @@ uint64_t PromptPath::buffer_bytes(const Geometry& g, int64_t context, int rows, 
     sum += input_bytes(g, R, false);
     // Keep placement stable by budgeting the optional expert IDs even when the prompt omits them.
     sum += 16 + bk::moe_sort_scratch((int) P, g.n_expert) + 2 * (uint64_t) (g.n_expert + 1) * 4 + 3 * (uint64_t) P * 4 + 6 * 256;
-    if (exl3) sum += exl3_h_bytes(g, rows) + 256;   // the EXL3-INT8 experts' scratch and group count
+    if (exl3) sum += exl3_h_bytes(g, rows) + 256;   // the EXL3 experts' scratch and group count
     sum += 2 * (uint64_t) g.n_moe * g.n_expert * sizeof(void*);
     sum += kBlasWorkspace;
     return sum + 32 * kMiB;   // the allocations' granules
@@ -268,7 +268,7 @@ cudaError_t PromptPath::alloc_all() {
     eb_.tok = (int32_t*) a((size_t) P * 4), eb_.dst = (int32_t*) a((size_t) P * 4);
     eb_.xq_h = w_->proj;
     eb_.blk = (int32_t*) a((size_t) (g.n_expert + 1) * 4);
-    if (m_.pack().exl3) {   // the EXL3-INT8 experts' scratch, and their group count (every expert a group)
+    if (m_.pack().exl3) {   // the EXL3 experts' scratch, and their group count (every expert a group)
         h_ = (float*) a(exl3_h_bytes(g, rows_));
         n_exp_ = (int32_t*) a(4);
     }
@@ -701,7 +701,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
                 ram_[(size_t) l].push_back(x);
             }
             up[(size_t) l * NE + e] = dev;
-            // the EXL3-INT8 kernels find the down rows from the blob's start themselves
+            // the EXL3 kernels find the down rows from the blob's start themselves
             dn[(size_t) l * NE + e] = m_.pack().exl3 ? dev : dev + L.down_off;
         }
     }

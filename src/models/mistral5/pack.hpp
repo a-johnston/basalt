@@ -85,9 +85,10 @@ struct Pack {
     std::map<std::string, TensorRef> tensors;
     std::vector<ExpertLayer> experts;      ///< per MoE layer, the MTP block's last when it has one
     core::FileRange experts_range;
-    /// The routed experts are EXL3-INT8 gateless blobs (fork-only: tools/convert/checkpoint_mistral5_exl3int8.py), not
-    /// MXFP4 [up | down]; every layer alike.
+    /// The routed experts are EXL3 gateless blobs, mul1 or EXL3-INT8 (fork-only: tools/convert/checkpoint_mistral5_exl3.py
+    /// and checkpoint_mistral5_exl3int8.py), not MXFP4 [up | down]; every layer alike, one codebook for the pack.
     bool exl3 = false;
+    bool exl3_int8 = false;   ///< the EXL3-INT8 codebook (with exl3), else mul1
 
     const TensorRef* find(const std::string& n) const {
         auto it = tensors.find(n);

@@ -579,7 +579,7 @@ void Session::decode_own(Work& w, const MoeWeights& mw, int rows, const int32_t*
     if (!x3 && rows <= kSoloRows && k == 10 && g_.n_expert == 512 && LT == 768) {
         moe_plan_q8(ids, rows, ex.tab(mw.layer), w.lat, w.exq, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
     } else {
-        // the card's own: after the doorbell, which the CPU waits on; MXFP4 reads the rows as q8_1, the EXL3-INT8 kernels
+        // the card's own: after the doorbell, which the CPU waits on; MXFP4 reads the rows as q8_1, the EXL3 kernels
         // take the float rows themselves
         if (!x3) bk::native_quantize_q8_1(w.lat, w.exq, LT, rows, stream_);
         bk::moe_plan(ids, rows, k, g_.n_expert, ex.tab(mw.layer), w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);

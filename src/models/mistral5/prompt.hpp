@@ -216,7 +216,7 @@ private:
     void plan_rows(int rows, cudaStream_t st);
     prefill::mxfp8::Product one(const Mx8& m, const void* act, int rows) const;
     bool issue(int l, int rows, std::string& err);
-    /// experts() for an EXL3-INT8 pack: the grouped kernels on the float latent rows, in slices of the rows.
+    /// experts() for an EXL3 pack: the grouped kernels on the float latent rows, in slices of the rows.
     void exl3_experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
     size_t staging_bytes() const { return banks_ * (size_t) stage_n_ * m_.stage_slot() + 4096; }
     cudaError_t alloc_all();
@@ -244,8 +244,8 @@ private:
     void* blas_ = nullptr;                           // cublasHandle_t
     void* blas_ws_ = nullptr;
     ExpertBufs eb_;
-    float* h_ = nullptr;                    // exl3_h_bytes(g, rows_): the EXL3-INT8 experts' scratch
-    int32_t* n_exp_ = nullptr;              // n_expert: the EXL3-INT8 experts' group count
+    float* h_ = nullptr;                    // exl3_h_bytes(g, rows_): the EXL3 experts' scratch
+    int32_t* n_exp_ = nullptr;              // n_expert: the EXL3 experts' group count
     // the experts: [n_moe][n_expert] up and down matrix addresses; the staging of two layers' experts off the card
     const void** up_ptrs_ = nullptr;
     const void** dn_ptrs_ = nullptr;
