@@ -3,6 +3,7 @@
 // one conversation's windows run on the verifier's solo path, its kept rows commit at once, and the draft layer drafts from
 // the window's rows, all behind the same session hooks as a slot.
 #include "basalt/core/diag.hpp"
+#include "basalt/core/tensor_log_cuda.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -255,6 +256,7 @@ Result Engine::solo_window(const Session& slot, const basalt::model::DecodeReque
     if (!solo_early_err_.empty()) return {Status::Error, solo_early_err_};
     solo_T_ = r.n_tokens;
     solo_pos_ = r.pos;
+    if (tensor_log != nullptr && tensor_log->active()) solo_in_toks_.assign(r.tokens, r.tokens + r.n_tokens);
     solo_own_ = r.drawn_drafts;
     if (r.row_tokens != nullptr) std::copy(solo_out, solo_out + r.n_tokens, r.row_tokens);
     if (r.next_token != nullptr) *r.next_token = solo_out[r.n_tokens - 1];
@@ -279,6 +281,12 @@ Result Engine::solo_kept(int keep) {
         return {Status::Error, e};
     if (dm_on && !solo_early_ && !dmtp.commit(0, solo_b_ >= 0 ? solo_b_ : 0, 0, keep, solo_pos_, ver.stream(), e)) return {Status::Error, e};
     if (!ver.commit_defer(keep, e)) return {Status::Error, e};
+    if (tensor_log != nullptr && tensor_log->active() && tlog_dev_) {
+        if (!basalt::core::tensor_log_flush_staged(tensor_log, (const uint8_t*) tlog_dev_.get(), tlog_max_t_,
+                                                   basalt::core::TensorPhase::Decode, solo_pos_,
+                                                   solo_in_toks_.data(), keep, ver.stream(), e))
+            return {Status::Error, e};
+    }
     return {};
 }
 

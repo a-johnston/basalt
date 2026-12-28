@@ -51,6 +51,10 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     case Flag::max_new: o.max_new = v.number; break;
     case Flag::max_context: o.max_context = v.number; break;
     case Flag::diag_dump: o.diag_dump = text; break;
+    case Flag::log_tensors: o.tensor_log.spec = text; break;
+    case Flag::log_tensors_out: o.tensor_log.out_dir = text; break;
+    case Flag::log_tensors_mode: o.tensor_log.mode = text; break;
+    case Flag::log_tensors_range: o.tensor_log.range = text; break;
     case Flag::diag_tier_ram: o.diag_tier_ram = (int) v.number; break;
     case Flag::diag_tier_vram: o.diag_tier_vram = (int) v.number; break;
     case Flag::diag_tier_frozen: o.diag_tier_frozen = true; break;

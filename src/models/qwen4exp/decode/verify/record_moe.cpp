@@ -6,6 +6,7 @@
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/platform/compiler.hpp"
 #include "basalt/core/diag.hpp"
+#include "basalt/core/tensor_log_cuda.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
@@ -184,6 +185,9 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         cudaStreamWaitEvent(cs, v_.ev_join_, 0);
         if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
     }
+    if (!tensor_log_stage_copy(v_.hits_.tensor_log, v_.hits_.tensor_log_dev, v_.max_t_, (int) l, "shared_out",
+                               v_.shared_, n, cs, err))
+        return false;
     if (dm) {
         // the next GDN layer's commit (and later ones while this layer waits for the CPU), and the next layer's
         // projection weights into L2 while this layer's combine waits; forked after the routed experts and side
@@ -285,8 +289,11 @@ int Verifier::WindowRecorder::comb_columns(int64_t l) const {
     return wd != nullptr && N == 2048 && basalt::kernels::hc_fp8_mix_has(wd->data) ? basalt::kernels::kHcFp8CombineColumns : 1;
 }
 
-// a narrow window (comb_columns) without a control vector between the two
+// a narrow window (comb_columns) without a control vector or tensor log between the two
 bool Verifier::WindowRecorder::comb_next(int64_t l) const {
+    if (v_.hits_.tensor_log != nullptr &&
+        (v_.hits_.tensor_log->wants((int) l, "ffn_out") || v_.hits_.tensor_log->wants((int) l, "residual_out")))
+        return false;
     return T <= comb_columns(l + 1) && l + 1 < v_.le_ && !steered(l) && dec_hc && K <= 16;
 }
 
@@ -298,14 +305,23 @@ void Verifier::WindowRecorder::flush_comb() {
 // the layer's output is written (the last layer's, when the head does not fuse it) and a control vector applied
 bool Verifier::WindowRecorder::layer_tail(int64_t l) {
     using namespace basalt::kernels;
+    if (!tensor_log_stage_copy(v_.hits_.tensor_log, v_.hits_.tensor_log_dev, v_.max_t_, (int) l, "ffn_out", v_.bo_,
+                               T, cs, err))
+        return false;
+    const bool want_res_out = v_.hits_.tensor_log != nullptr && v_.hits_.tensor_log->wants((int) l, "residual_out");
     if (l == g.n_layers - 1) {
-        if (!fuse_head_gr) {
+        if (!fuse_head_gr || want_res_out) {
             for (int t = 0; t < T; ++t) gr_write(Rt(t), v_.bo_ + t * N, v_.inj2_ + t * HC, gs, Rt(t), cs);
             steer(l, false);
         }
     } else if (steered(l)) {
         steer(l, true);
+    } else if (want_res_out) {
+        for (int t = 0; t < T; ++t) gr_write(Rt(t), v_.bo_ + t * N, v_.inj2_ + t * HC, gs, Rt(t), cs);
     }
+    if (want_res_out && !tensor_log_stage_copy(v_.hits_.tensor_log, v_.hits_.tensor_log_dev, v_.max_t_, (int) l,
+                                               "residual_out", Rt(0), T, cs, err))
+        return false;
     return true;
 }
 

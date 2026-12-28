@@ -1,4 +1,6 @@
+#include "basalt/core/tensor_log.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/models/qwen4exp/tensor_catalog.hpp"
 #include "context.hpp"
 #include "basalt/program/expert_spill.hpp"
 
@@ -158,6 +160,14 @@ int dispatch(Context& context) {
         if (!line.empty()) basalt::log::info("basalt", "%s", line.c_str());
     }
     if (!o.serve && !g.dense()) report_expert_tiers();
+    basalt::core::TensorLog tensor_log;
+    if (o.tensor_log.active()) {
+        if (!tensor_log.init(o.tensor_log, (int) g.n_layers,
+                             basalt::models::qwen4exp::tensor_catalog(g, n_vocab, K), err)) {
+            return fatal_start_error(err);
+        }
+        context.tensor_log = &tensor_log;
+    }
     if (o.serve) {
         const uint64_t window_arena_planned = context.window_arena_planned;
         const double peer_link_gbps = context.peers ? context.peers->link_gbps(1) : 0.0;
@@ -239,6 +249,7 @@ int dispatch(Context& context) {
             .split_stages = split_stages,
             .tier_spill = tier_spill,
             .report_expert_tiers = report_expert_tiers,
+            .tensor_log = tensor_log.active() ? &tensor_log : nullptr,
         };
         return basalt::models::qwen4exp::serve::run(serving);
     }

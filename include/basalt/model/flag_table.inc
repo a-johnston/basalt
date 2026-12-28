@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 4f3d1f455fbd065a8efe7b8af610a7912fd0f3b52ee6f478a950b0fb1aa76753
+// table sha256 b3a6af4c06a8460e3b55fd793d875ad59a9c25005bdc8ad3fcf1a3392442dddb
 // models sha256 8da994fe0592292e7c7495e7cb43c620003b2486c91f23dd4f61484972a11b07
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -84,6 +84,10 @@ BASALT_FLAG(kv_pool, "--kv-pool", Custom, true, false, 0x0, 0x0, 0, "", "", "bas
 BASALT_FLAG(kv_resident, "--kv-resident", Custom, false, false, 0x60d, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(late_edit_checkpoint, "--late-edit-checkpoint", Switch, false, false, 0x600, 0x0, 0, "", "", "basalt")
 BASALT_FLAG_COMMAND(list_flags, "--list-flags")
+BASALT_FLAG(log_tensors, "--log-tensors", String, true, false, 0x0, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(log_tensors_mode, "--log-tensors-mode", Choice, true, false, 0x0, 0x0, 0, "raw|stats", "--log-tensors-mode: raw or stats", "basalt")
+BASALT_FLAG(log_tensors_out, "--log-tensors-out", String, true, false, 0x0, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(log_tensors_range, "--log-tensors-range", String, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(max_context, "--max-context", I64, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(max_new, "--max-new", I64, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(max_running, "--max-running", Int, true, false, 0x140, 0x7ff, 0, "", "", "basalt")

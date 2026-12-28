@@ -25,6 +25,7 @@ namespace basalt::kernels { class PleTable; }
 namespace basalt::kernels::cpu { class ExpertPool; }
 namespace basalt::vision { class CudaEncoder; }
 
+namespace basalt::core { class TensorLog; }
 namespace basalt::models::qwen4exp {
 struct Options;
 namespace serve {
@@ -133,6 +134,7 @@ struct Context {
     int& split_stages;
     basalt::program::ExpertSpill& tier_spill;
     std::function<void()> report_expert_tiers;
+    basalt::core::TensorLog* tensor_log = nullptr;
 };
 
 // Serves until QUIT or stdin closes; returns the process exit code.

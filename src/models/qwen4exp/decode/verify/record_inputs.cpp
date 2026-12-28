@@ -9,6 +9,7 @@
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "basalt/core/tensor_log_cuda.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <exception>
@@ -120,6 +121,9 @@ bool Verifier::WindowRecorder::inputs() {
         adapt_embedding();
         broadcast_streams(v_.emb_, v_.R_, N, (int) HC, T, cs);
     }
+    if (v_.lb_ == 0 && !tensor_log_stage_copy(v_.hits_.tensor_log, v_.hits_.tensor_log_dev, v_.max_t_, -1, "embed",
+                                              v_.emb_, T, cs, err))
+        return false;
 
     // per-layer state indices (GDN and QSA layers are numbered separately)
     gdn_idx.assign((size_t) g.n_layers, -1);

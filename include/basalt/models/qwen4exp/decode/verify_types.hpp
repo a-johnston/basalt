@@ -13,6 +13,7 @@
 #include <vector>
 
 namespace basalt::core {
+class TensorLog;
 
 /// The CPU pool for a window: x_f (n_tok, n_embd), ids (n_tok, k) -> out (n_tok * k, n_embd), hit rows zeroed.
 using PoolMultiFn = void (*)(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
@@ -26,6 +27,8 @@ struct VerifyHits {
     int64_t n_slots = 0;   // how many (for the device copy)
     int64_t blob = 0;
     uint8_t* routing = nullptr;  ///< optional CLI trace: per layer, the window's ids followed by its weights
+    TensorLog* tensor_log = nullptr;     ///< optional --log-tensors logger (null: off)
+    uint8_t* tensor_log_dev = nullptr;   ///< device staging buffer sized by tensor_log->stage_bytes(max_t)
 };
 
 /// --profile: the GPU's idle time between a verify window and the draft round after it, and back (from globaltimer

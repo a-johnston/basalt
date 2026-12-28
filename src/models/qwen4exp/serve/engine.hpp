@@ -724,6 +724,9 @@ private:
     basalt::model::Result solo_draft_dmtp(int32_t anchor, int64_t pos);
     basalt::model::Result solo_draft_end(int32_t* ids, float* conf, int max_n, int& n);
     int32_t solo_out[basalt::kernels::kVerifySegMaxT] = {};
+    std::vector<int32_t> solo_in_toks_;
+    std::unique_ptr<void, decltype(&cudaFree)> tlog_dev_{nullptr, cudaFree};
+    int tlog_max_t_ = 0;
     int solo_rows_ = 0, solo_T_ = 0;
     int64_t solo_pos_ = 0;
     int32_t solo_draft_[basalt::core::kMtpChainMax + 16] = {};

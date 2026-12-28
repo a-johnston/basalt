@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "basalt/adapter/adapter.hpp"
+#include "basalt/core/tensor_log.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/model/flag_defaults.hpp"
 #include "basalt/model/multi_gpu.hpp"
@@ -158,6 +159,7 @@ struct CommonOptions {
     bool mmap_experts = false;         ///< --mmap-experts: keep VRAM homes pinned, back off-card experts via mmap
     bool diag_sleep_refuse = false;    ///< --diag-sleep-refuse: a SLEEP is refused after the peer tiers sleep
     std::string diag_dump;                 ///< --diag-dump DIR: a model's per-layer tensors, off by default
+    basalt::core::TensorLogConfig tensor_log;  ///< --log-tensors*: configurable per-token layer/tensor logging
     /// --diag-tier-ram / --diag-tier-vram: fixed expert-tier sizes
     int diag_tier_ram = model::flag_default::diag_tier_ram, diag_tier_vram = model::flag_default::diag_tier_vram;
     bool diag_serial_prompt = false;       ///< --diag-serial-prompt: an adapter model reads its prompt one decode step at a time

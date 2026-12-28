@@ -1,3 +1,4 @@
+#include "basalt/core/tensor_log_cuda.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
 #include <memory>
@@ -67,9 +68,21 @@ int decode(Context& context) {
             return 2;
         }
         std::unique_ptr<void, decltype(&cudaFree)> route_dev(nullptr, cudaFree);
+        std::unique_ptr<void, decltype(&cudaFree)> tlog_dev(nullptr, cudaFree);
         std::vector<uint8_t> route_host;
         basalt::core::Verifier ver;
         basalt::core::VerifyHits vh;
+        if (context.tensor_log != nullptr && context.tensor_log->active()) {
+            const size_t tlog_bytes = context.tensor_log->stage_bytes(o.spec);
+            if (tlog_bytes > 0) {
+                void* ptr = nullptr;
+                if (cudaMalloc(&ptr, tlog_bytes) != cudaSuccess)
+                    return fatal_start_error("cannot allocate tensor-log staging buffer");
+                tlog_dev.reset(ptr);
+                vh.tensor_log = context.tensor_log;
+                vh.tensor_log_dev = (uint8_t*) ptr;
+            }
+        }
         if (!o.dump_routing.empty()) {
             routing.reset(std::fopen(o.dump_routing.c_str(), "wb"));
             if (!routing) return fatal_start_error("cannot write " + o.dump_routing);
@@ -339,6 +352,15 @@ int decode(Context& context) {
                 if (o.suffix_draft > 0) sfx.append(outv[(size_t) i]);
                 eos = o.stop_eos && std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) outv[(size_t) i]) != o.eos_ids.end();
             }
+            if (context.tensor_log != nullptr && context.tensor_log->active() && tlog_dev) {
+                const int committed = (int) (produced.size() - before);
+                if (!basalt::core::tensor_log_flush_staged(context.tensor_log, (const uint8_t*) tlog_dev.get(), o.spec,
+                                                           basalt::core::TensorPhase::Decode, p, window.data(),
+                                                           committed, ver.stream(), err)) {
+                    if (adapt_thr.joinable()) adapt_thr.join();
+                    return fatal_start_error(err);
+                }
+            }
             if (routing) {
                 const size_t row = (size_t) ss.k * sizeof(int32_t), span = T * row;
                 bool ok = cudaMemcpy(route_host.data(), route_dev.get(), 2 * g.n_layers * span, cudaMemcpyDeviceToHost) == cudaSuccess;
@@ -397,6 +419,7 @@ int decode(Context& context) {
         });
     }
 
+    if (context.tensor_log != nullptr && context.tensor_log->active()) context.tensor_log->finish();
     if (routing != nullptr) {
         if (std::fclose(routing.release()) != 0) return fatal_start_error("cannot finish the routing trace");
         cli::print_routing_dump(o.dump_routing, route_records);

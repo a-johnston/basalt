@@ -26,7 +26,7 @@
 #include <algorithm>
 #include <vector>
 
-namespace basalt::core { class PeerExperts; }
+namespace basalt::core { class PeerExperts; class TensorLog; }
 namespace basalt::kernels { struct TpSync; }
 namespace basalt::kernels::cpu { class ExpertPool; }
 
@@ -139,6 +139,8 @@ public:
     /// next runs; the buffers and the layer range stay.
     void set_session(core::SessionState& ss);
 
+    /// Optional per-token tensor logger (--log-tensors); null = off.
+    void set_tensor_log(core::TensorLog* log) { tensor_log_ = log; }
     /// Tensor mode: this rank's half of every layer, its FP32 partials summed with the other rank's over `sync`.
     void set_tp(const kernels::TpSync* sync);
     /// Share Rank 0's gathered PLE host rows with Rank 1 so TP=2 never double-reads the PLE table from SSD.
@@ -333,6 +335,7 @@ private:
     bool hand_in_bf16_ = false;         ///< ... in BF16, as they are inside a chunk (else FP32)
     bool rows_in_place_ = false;        ///< the next run's rows are in this stage's own buffers (continue_in_place)
     bool keep_last_ = false;            ///< set_keep_last
+    core::TensorLog* tensor_log_ = nullptr;
 
     std::string next_err_;
     std::future<bool> next_run_;

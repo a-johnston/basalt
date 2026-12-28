@@ -385,6 +385,7 @@ bool load_request(const basalt::program::CommonOptions& o, const basalt::core::M
                   const basalt::model::ModelAdapter& adapter, basalt::model::LoadRequest& lreq, std::string& err) {
     lreq.paths = o.native_shards;
     lreq.diag_dump = o.diag_dump;
+    lreq.tensor_log = o.tensor_log;
     lreq.diag_tier_ram = o.diag_tier_ram;
     lreq.diag_tier_vram = o.diag_tier_vram;
     lreq.gpus = o.gpus;

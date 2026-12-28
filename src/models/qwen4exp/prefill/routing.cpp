@@ -53,6 +53,9 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
         return false;
     }
     route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
+    if (!log_tensor((int) l, "routing_ids", m.ids, core::TensorDType::I32) ||
+        !log_tensor((int) l, "routing_weights", m.w, core::TensorDType::F32))
+        return false;
     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
     if (!publish_route(l)) return false;
     if (ahead_n > 0 && l + 1 < c_le && needs_route_guess(m.host_res, l + 1, g.n_expert)) {
@@ -66,6 +69,7 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
         }
     }
     if (!shared_expert(v, wgi, wsg, wsu, wsd, gate_with_router)) return false;
+    if (!log_tensor((int) l, "shared_out", m.shared, core::TensorDType::BF16)) return false;
     Experts experts(*this, l);
     return experts.execute();
 }

@@ -440,6 +440,14 @@ diag-tier-vram.flag = {value = "N", type = "int", default = -1, by_hand = true}
 diag-tier-vram.doc_in = "diag-tier-ram"
 diag-tree-verify.flag = {models = ["qwen35", "qwen35moe"], by_hand = true}
 diag-tree-verify.doc = {binary = "CLI", text = "Qwen3.8-27B: also run each plain verify window as a chain-shaped tree window and compare the two."}
+log-tensors.flag = {value = "SPEC", type = "string", by_hand = true}
+log-tensors.doc = {binary = "CLI, serve", text = "Log configured layers and tensors per token. Comma-separated selectors of `[layers:]tensors` (`layers`: `*`, `all`, `global`, or `+`-separated `L`, `L1-L2`, `L1-L2/step`; `tensors`: `*`, `all`, or `+`-separated names)."}
+log-tensors-out.flag = {value = "DIR", type = "string", by_hand = true}
+log-tensors-out.doc = {binary = "CLI, serve", text = "Output directory for `--log-tensors` (`manifest.jsonl` and, in `raw` mode, `tensors.bin`). When omitted, summary stats are logged to stderr."}
+log-tensors-mode.flag = {value = "raw|stats", type = "choice", choices = ["raw", "stats"], error = "--log-tensors-mode: raw or stats", by_hand = true}
+log-tensors-mode.doc = {binary = "CLI, serve", default = "raw when --log-tensors-out is set, else stats", text = "What `--log-tensors` writes: `raw` writes `manifest.jsonl` (stats + offsets) and `tensors.bin` (raw values); `stats` writes `manifest.jsonl` only."}
+log-tensors-range.flag = {value = "SPEC", type = "string", by_hand = true}
+log-tensors-range.doc = {binary = "CLI, serve", default = "all", text = "Filter which tokens `--log-tensors` records: `[phase:]positions` (`phase`: `prefill`, `decode`, or `both`; `positions`: `*`, `all`, or `+`-separated `P`, `P1-P2`, `P1-P2/step`)."}
 image.flag = {value = "FILE", type = "string", by_hand = true}
 image.help = "a picture for the one-shot prompt: its embedding block goes before the prompt\ntoken at --image-at N (every --image needs one; they rise and stay inside the prompt)"
 image.doc = {binary = "CLI, serve", default = "", text = "A picture for the one-shot prompt: its embedding block goes before the prompt token at index N (every `--image` needs an `--image-at`; they rise and stay inside the prompt). `--image-pad-id` is the prompt token that stands for a picture's rows (`--serve`; default the pack's)."}

@@ -19,6 +19,7 @@
 #include "basalt/models/qwen4exp/kernels/kv_disk.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_disk_prefetch.hpp"
 #include "basalt/core/diag.hpp"
+#include "basalt/core/tensor_log_cuda.hpp"
 #include "basalt/kernels/gdn_window.hpp"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/models/qwen4exp/kernels/dflash2_tap.hpp"
@@ -67,9 +68,11 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         wi[h] = need(v, (std::string(pfx[h]) + "inject.weight").c_str(), err);
         if (!wn[h] || !wd[h] || !wu[h] || !wi[h]) return false;
     }
-    // the previous layer's FFN write, folded into this layer's first read (a control vector after it has
-    // already applied it)
-    bool pending = l > 0 && !steered(l - 1);
+    // the previous layer's FFN write, folded into this layer's first read (a control vector or residual_out log after it
+    // has already applied it)
+    const bool prev_logged_res = l > 0 && v_.hits_.tensor_log != nullptr &&
+                                 v_.hits_.tensor_log->wants((int) (l - 1), "residual_out");
+    bool pending = l > 0 && !steered(l - 1) && !prev_logged_res;
     if (comb_def && !(dec_hc && pending && !(l == 1 && ple_on))) flush_comb();
     const bool had_pf = pf_open;
     if (pf_open) {
@@ -255,6 +258,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         }
     }
     stamp(l, 1);
+    if (!tensor_log_stage_copy(v_.hits_.tensor_log, v_.hits_.tensor_log_dev, v_.max_t_, (int) l, "attn_in", v_.mixed_,
+                               n, cs, err))
+        return false;
     if (tap >= 0 && !tap_read) {
         if (v_.df_hc_mean_) dflash2_tap(Rt(0), n, (int) HC, (int) N, v_.df_taps_ + tap * N, v_.df_ld_, cs);
         else copy_2d_f32_to_bf16(v_.df_taps_ + tap * N, v_.df_ld_, v_.mixed_, N, n, cs);
@@ -310,6 +316,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     }
     if (ple_side && l == 0 && !ple_fork()) return false;   // after layer 0's middle: no mid chain before layer 1's join
     stamp(l, 16);
+    if (!tensor_log_stage_copy(v_.hits_.tensor_log, v_.hits_.tensor_log_dev, v_.max_t_, (int) l, "attn_out", v_.bo_,
+                               n, cs, err))
+        return false;
     bool routed = false;   // the fused read ran the router too
     const bool sh_fork = !v_.prof_on_ && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr &&
                          v_.ev_join_ != nullptr;
@@ -366,6 +375,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             gr_read_group(1, true, v_.inj_, v_.inj2_);
         }
     }
+    if (!tensor_log_stage_copy(v_.hits_.tensor_log, v_.hits_.tensor_log_dev, v_.max_t_, (int) l, "residual_mid", Rt(0),
+                               n, cs, err))
+        return false;
+    if (!tensor_log_stage_copy(v_.hits_.tensor_log, v_.hits_.tensor_log_dev, v_.max_t_, (int) l, "ffn_in", v_.mixed_,
+                               n, cs, err))
+        return false;
     if (g.dense()) return dense_ffn(l, v);   // the feed-forward is a gated MLP: no router, experts or side branch
     // Lossless R[L-1.5] async NVMe prefetch for multi-query verify windows (--kv-disk, n in [2, 8]): runs on qs_[2]
     // beside MoE(L-2) using layer L's frozen hc_attn + indexer.q_proj + INT8 Tensor Core scan over flushed blocks,
@@ -516,6 +531,11 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             return false;
         }
     }
+    if (!tensor_log_stage_copy(v_.hits_.tensor_log, v_.hits_.tensor_log_dev, v_.max_t_, (int) l, "routing_ids",
+                               v_.ids_, n, cs, err) ||
+        !tensor_log_stage_copy(v_.hits_.tensor_log, v_.hits_.tensor_log_dev, v_.max_t_, (int) l, "routing_weights",
+                               v_.w_, n, cs, err))
+        return false;
     if (dm) {   // the tiers, CUDA0's plan, the q8_1 rows and the rings in one launch
         DmRouteArgs ra;
         ra.ids = v_.ids_; ra.x = xm; ra.n_tok = n; ra.k = (int) K; ra.n_embd = (int) N;

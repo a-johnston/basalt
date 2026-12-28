@@ -6,6 +6,7 @@
 #pragma once
 
 #include "basalt/adapter/adapter.hpp"
+#include "basalt/core/tensor_log.hpp"
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/window_clock.hpp"
 #include "basalt/core/decode_host_timing.hpp"
@@ -97,6 +98,7 @@ struct Result {
 struct LoadRequest {
     std::vector<std::string> paths;   ///< pack or GGUF shards
     std::string diag_dump;            ///< diagnostic: directory for per-layer tensor dumps (empty = off)
+    core::TensorLogConfig tensor_log; ///< diagnostic: configurable per-token layer/tensor logging
     int diag_tier_ram = -1;           ///< diagnostic: fixed RAM-tier experts per layer (-1 = sized from free memory)
     int diag_tier_vram = -1;          ///< diagnostic: fixed VRAM-tier experts per layer (-1 = sized from free memory)
     GpuCards gpus;                    ///< the cards, main first, their mode and shares (multi_gpu.hpp)

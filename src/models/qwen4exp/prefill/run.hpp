@@ -3,6 +3,7 @@
 #include "state.hpp"
 #include "layout.hpp"
 #include "stream_copy.hpp"
+#include "basalt/core/tensor_log.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
@@ -88,6 +89,7 @@ struct Prefill::Run::Chunk {
     bool ple_rows();
     bool start_stream();
     bool publish_route(int64_t layer);
+    bool log_tensor(int layer, const char* name, const void* dev_ptr, core::TensorDType dt);
     bool layer(int64_t l);
     const core::WeightRef* sliced_out = nullptr;
     bool defer_output(const core::WeightRef* wo);

@@ -123,7 +123,10 @@ bool Prefill::Run::Chunk::inputs() {
             }
         }
     }
-    if (first_stage) gr_broadcast(m.emb, m.Rb, T, m.cs);
+    if (first_stage) {
+        gr_broadcast(m.emb, m.Rb, T, m.cs);
+        if (!log_tensor(-1, "embed", m.emb, core::TensorDType::F32)) return false;
+    }
     else if (owner.hand_in_ == nullptr || !owner.hand_in_bf16_)
         r_narrow(m.Rb, T * D, m.cs);   // the rows handed on, or left by the run before (FP32): BF16 inside the chunk
     // ---- the PLE rows of the whole chunk, one batched SSD request on a thread (see ple_gather).  A later chunk's

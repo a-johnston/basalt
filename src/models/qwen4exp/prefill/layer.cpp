@@ -4,6 +4,7 @@
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
+#include "basalt/core/tensor_log_cuda.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/dflash2_tap.hpp"
 #include "basalt/models/qwen4exp/kernels/tp_allreduce.hpp"
@@ -67,6 +68,16 @@ bool Prefill::Run::Chunk::defer_output(const core::WeightRef* wo) {
         basalt::kernels::tp_sliced_count((int) T) < 2) return false;
     sliced_out = wo;
     return true;
+}
+
+bool Prefill::Run::Chunk::log_tensor(int layer, const char* name, const void* dev_ptr, core::TensorDType dt) {
+    core::TensorLog* log = owner.tensor_log_;
+    if (log == nullptr || !log->active() || dev_ptr == nullptr) return true;
+    if (!log->wants(layer, name) || !log->wants_any_token(core::TensorPhase::Prefill, p0, (int) T)) return true;
+    std::vector<int32_t> tok32((size_t) T);
+    for (int64_t t = 0; t < T; ++t) tok32[(size_t) t] = (int32_t) tokens[c0 + t];
+    return core::tensor_log_record_direct(log, layer, name, core::TensorPhase::Prefill, p0, tok32.data(), (int) T,
+                                          dev_ptr, dt, 0, m.cs, err);
 }
 
 bool Prefill::Run::Chunk::layer(int64_t l) {
@@ -234,6 +245,21 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
                 basalt::kernels::copy_2d_f32_to_bf16(out, owner.df_ld_, m.mixed + (size_t) (T - nt) * N, N, nt, m.cs);
         }
 
+        if (half == 0) {
+            const void* in_ptr = mixed_bf != nullptr ? (const void*) mixed_bf
+                                 : m.mixed_h != nullptr ? (const void*) m.mixed_h
+                                                        : (const void*) m.mixed;
+            const core::TensorDType in_dt = mixed_bf != nullptr ? core::TensorDType::BF16
+                                            : m.mixed_h != nullptr ? core::TensorDType::F16
+                                                                   : core::TensorDType::F32;
+            if (!log_tensor((int) l, "attn_in", in_ptr, in_dt)) return false;
+        } else {
+            if (!log_tensor((int) l, "residual_mid", m.Rb, core::TensorDType::BF16)) return false;
+            const void* in_ptr = mixed_bf != nullptr ? (const void*) mixed_bf : (const void*) m.mixed_h;
+            const core::TensorDType in_dt = mixed_bf != nullptr ? core::TensorDType::BF16 : core::TensorDType::F16;
+            if (!log_tensor((int) l, "ffn_in", in_ptr, in_dt)) return false;
+        }
+
         if (half == 0 && !core::is_qsa_layer(g, l)) {
             if (!gdn(v)) return false;
         } else if (half == 0) {
@@ -241,11 +267,18 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         } else {
             if (!moe(l, v)) return false;
         }
+        if (half == 0 && m.tp_sync == nullptr) {
+            if (!log_tensor((int) l, "attn_out", m.bo, core::TensorDType::BF16)) return false;
+        }
         // ---- the hyper-connection write of this half; fused with the next half's read when nothing else touches R
-        // in between (not the stage's last half, not before the PLE block of layer 1, not under a steered layer)
+        // in between (not the stage's last half, not before the PLE block of layer 1, not under a steered layer or
+        // when logging ffn_out / residual_out for this layer)
         const int64_t nl = half == 0 ? l : l + 1;
+        const bool log_ffn_tail = half == 1 && owner.tensor_log_ != nullptr &&
+                                  (owner.tensor_log_->wants((int) l, "ffn_out") ||
+                                   owner.tensor_log_->wants((int) l, "residual_out"));
         const bool fuse = nl < c_le && !(half == 1 && nl == 1 && ple_on) &&
-                          !(half == 1 && adapted(l, basalt::models::qwen4exp::Proj::Stream));
+                          !(half == 1 && adapted(l, basalt::models::qwen4exp::Proj::Stream)) && !log_ffn_tail;
         // TP=2: each card holds its half of this half's output, an FP32 partial (tp_bo32, or the MoE half's combine
         // still to run, tp_comb); the sum of the two is rounded to BF16 once, the one card's rounding of the product
         const Impl::TpComb tcb = m.tp_comb;
@@ -385,7 +418,9 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         } else {
             if (m.comb.Dm != nullptr)
                 moe_combine16(m.comb.Dm, m.comb.slot, m.comb.w, m.comb.shared, m.comb.sg, m.bo, T, m.comb.k, m.cs);
+            if (half == 1 && !log_tensor((int) l, "ffn_out", m.bo, core::TensorDType::BF16)) return false;
             gr_write(m.Rb, m.bo, m.inj, T, m.cs);
+            if (half == 1 && !log_tensor((int) l, "residual_out", m.Rb, core::TensorDType::BF16)) return false;
         }
         m.comb = HcCombine{};
         if (half == 1) adapt_streams(l);

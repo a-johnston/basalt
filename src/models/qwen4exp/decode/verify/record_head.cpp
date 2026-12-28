@@ -4,6 +4,7 @@
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/core/diag.hpp"
+#include "basalt/core/tensor_log_cuda.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
@@ -39,11 +40,13 @@ bool Verifier::WindowRecorder::head() {
         for (size_t k = 0; k < v_.df_layers_.size() && v_.df_taps_ != nullptr; ++k)
             if (v_.df_layers_[k] + 1 == g.n_layers) tap = (int) k;
         const bool tap_read = tap >= 0 && fuse_head_gr && dec_hc && N == 2048 && hc_fp8_mix_has(hd->data);
+        const bool last_res_applied =
+            v_.hits_.tensor_log != nullptr && v_.hits_.tensor_log->wants((int) (g.n_layers - 1), "residual_out");
         if (fuse_head_gr) {
             std::vector<FusedGrArgs> fa((size_t) std::max(T, 1));   // a window may be wider than one read's tile
             for (int t = 0; t < T; ++t) {
                 FusedGrArgs& a = fa[t];
-                a.R = Rt(t); a.R_out = Rt(t); a.apply = true;
+                a.R = Rt(t); a.R_out = Rt(t); a.apply = !last_res_applied;
                 a.bo_prev = v_.bo_ + t * N; a.inj_prev = v_.inj2_ + t * HC;
                 a.w_norm = (const float*) hn->data;
                 a.w_down = (const uint16_t*) hd->data;
@@ -58,7 +61,7 @@ bool Verifier::WindowRecorder::head() {
             if (dec_hc) {
                 HcFusedArgs h;
                 h.n_embd = (int) N;
-                h.T = T; h.R = Rt(0); h.R_out = Rt(0); h.apply = true; h.bo_prev = v_.bo_; h.inj_prev = v_.inj2_;
+                h.T = T; h.R = Rt(0); h.R_out = Rt(0); h.apply = !last_res_applied; h.bo_prev = v_.bo_; h.inj_prev = v_.inj2_;
                 h.w_norm = (const float*) hn->data; h.w_down = (const uint16_t*) hd->data; h.w_up = (const uint16_t*) hu->data;
                 h.eps = EPS; h.lo = v_.lo_; h.rs = v_.rs_; h.mixed = v_.head_mixed_; h.xn = v_.xn_;
                 if (v_.head_ != nullptr && v_.head_->loaded() && hc_fused_q8_rows_ok()) {
@@ -83,6 +86,9 @@ bool Verifier::WindowRecorder::head() {
             }
         }
         if (tap >= 0 && !tap_read) copy_2d_f32_to_bf16(v_.df_taps_ + tap * N, v_.df_ld_, v_.head_mixed_, N, T, cs);
+        if (!tensor_log_stage_copy(v_.hits_.tensor_log, v_.hits_.tensor_log_dev, v_.max_t_, -1, "head_mixed",
+                                   v_.head_mixed_, T, cs, err))
+            return false;
         if (tap >= 0 && v_.df_taps_event() != nullptr && !v_.batch_rec_ && cs == v_.cs_)
             cudaEventRecordWithFlags(v_.df_taps_ev_, cs, cudaEventRecordExternal);
         // the head merge at the sampler's keep level (rank 1 sends its picks, or all its logits)
@@ -113,8 +119,9 @@ bool Verifier::WindowRecorder::head() {
             return true;
         }
         bool tp_sampled_here = false;
-        // an adapter moves every row, so none may be left at a bound
-        const bool all_rows = touched_place(models::qwen4exp::head_place(g));
+        // an adapter or logits tensor log moves/reads every row, so none may be left at a bound
+        const bool all_rows = touched_place(models::qwen4exp::head_place(g)) ||
+                              (v_.hits_.tensor_log != nullptr && v_.hits_.tensor_log->wants(-1, "logits"));
         if (v_.head_ != nullptr && v_.head_->loaded()) {
             try {
                 if (!head_q8) native_quantize_q8_1(v_.head_mixed_, v_.xq_, (int) N, T, cs);
@@ -208,6 +215,9 @@ bool Verifier::WindowRecorder::head() {
             }
         }
         adapt_head();
+        if (!tensor_log_stage_copy(v_.hits_.tensor_log, v_.hits_.tensor_log_dev, v_.max_t_, -1, "logits",
+                                   v_.head_logits_, T, cs, err))
+            return false;
         // Greedy, the default, is recorded here as before (no extra launch or sync per window). A request that
         // samples or penalizes is sampled again host-side after the replay (run()) with its own parameters and a
         // fresh draw counter: a captured sampler would bake them in and replay the same draws forever.

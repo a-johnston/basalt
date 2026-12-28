@@ -10,6 +10,8 @@
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 #include "basalt/models/qwen4exp/decode/dmtp.hpp"
 
+namespace basalt::core { class TensorLog; }
+
 namespace basalt::models::qwen4exp::generate {
 
 int read_adapters(const Options& o, bool split_same, bool tensor, bool multi_gpu, basalt::core::ModelGeometry& g,
@@ -168,6 +170,7 @@ struct Context {
     basalt::model::StageTuner* split_tuner = nullptr;
     int* split_stages = nullptr;
     int64_t* spec_pos = nullptr;
+    basalt::core::TensorLog* tensor_log = nullptr;
 };
 
 int model(Context& context);

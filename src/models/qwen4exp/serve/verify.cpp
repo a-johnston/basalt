@@ -2,6 +2,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/diag_names.hpp"
 #include "basalt/models/qwen4exp/adapters.hpp"
+#include "basalt/core/tensor_log.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
 #include "pool_floor_room.hpp"
@@ -216,7 +217,22 @@ int Engine::init_verify() {
         o.spec == basalt::kernels::kGlueMaxT && (o.mtp_max_t == 0 || o.mtp_max_t == o.spec) &&
         (o.gpus.mode == GpuMode::One || o.gpus.mode == GpuMode::Peer) && o.kv_disk.empty() && !o.kv_resident)
         ver.enable_series();
-    if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, basalt::models::qwen4exp::window_rows(o),
+    const int ver_max_t = basalt::models::qwen4exp::window_rows(o);
+    if (tensor_log != nullptr && tensor_log->active()) {
+        const size_t tlog_bytes = tensor_log->stage_bytes(ver_max_t);
+        if (tlog_bytes > 0) {
+            void* ptr = nullptr;
+            if (cudaMalloc(&ptr, tlog_bytes) != cudaSuccess) {
+                basalt::log::error("basalt serve", "cannot allocate tensor-log staging buffer");
+                return 1;
+            }
+            tlog_dev_.reset(ptr);
+            tlog_max_t_ = ver_max_t;
+            vh.tensor_log = tensor_log;
+            vh.tensor_log_dev = (uint8_t*) ptr;
+        }
+    }
+    if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, ver_max_t,
                   err, segment, single, df_on ? &dflash2 : nullptr) ||
         (mtp_on && !mtp.bind(wt, multi_gpu ? &mtp_head : &native_head, ver.final_R_all(), err)) ||
         (df_on && !dflash2.bind(multi_gpu ? &mtp_head : &native_head, n_vocab, err)) ||
