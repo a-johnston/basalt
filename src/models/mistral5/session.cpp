@@ -111,7 +111,7 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
         const int64_t cap = RW * g.n_used;
         bk::NativeExpertLayout L = bk::native_expert_layout(39, 39, g.n_latent, g.n_ff_exp);
         bk::native_expert_gateless(L, g.clamp);
-        w.ex_scr = a(std::max(bk::native_expert_scratch_bytes(L, cap), bk::exl3_expert_scratch_bytes(cap, g.n_latent, g.n_ff_exp)));
+        w.ex_scr = a(std::max(bk::native_expert_scratch_bytes(L, cap), bk::exl3_expert_scratch_bytes(cap, g.n_latent, g.n_ff_exp, true)));
     }
     w.ex_rows = share ? scratch : f(pairs);
     // a window's passes are its rows; a prompt slice's as many rows as 64 MiB of scores hold (up to 1,024)

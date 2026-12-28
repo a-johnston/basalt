@@ -53,12 +53,12 @@ NativeExpertLayout exl3_expert_layout(int gu_type, int d_type, int64_t n_embd, i
     return L;
 }
 
-// [2 cap][n_embd] of split gate and up inputs, [2 cap][n_ff] of their inner products, [cap][n_ff] of split down
-// inputs, [cap][n_embd] of its inner products
-size_t exl3_expert_scratch_bytes(int64_t cap, int64_t n_embd, int64_t n_ff) {
-    const size_t c = (size_t) cap, f = sizeof(float), h = sizeof(__half);
+// [(1 or 2) cap][n_embd] of split gate/up inputs, [(1 or 2) cap][n_ff] of their inner products, [cap][n_ff] of split
+// down inputs, [cap][n_embd] of its inner products.
+size_t exl3_expert_scratch_bytes(int64_t cap, int64_t n_embd, int64_t n_ff, bool gateless) {
+    const size_t c = (size_t) cap, n_mat = gateless ? 1 : 2, f = sizeof(float), h = sizeof(__half);
     auto split = [&](size_t rows, int64_t n) { return 2 * al256(rows * (size_t) n * h) + al256(rows * (size_t) (n / kHad) * f); };
-    return split(2 * c, n_embd) + al256(2 * c * (size_t) n_ff * f) + split(c, n_ff) + al256(c * (size_t) n_embd * f);
+    return split(n_mat * c, n_embd) + al256(n_mat * c * (size_t) n_ff * f) + split(c, n_ff) + al256(c * (size_t) n_embd * f);
 }
 
 void exl3_copy_rows(const float* x, float* y, int64_t n, void* stream) {
@@ -112,9 +112,9 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
         p += al256(rows * (size_t) (n / kHad) * f);
         return r;
     };
-    const ActRef xa = split(2 * c, ne);
+    const ActRef xa = split((size_t) n_mat * c, ne);
     float* gu = (float*) p;
-    p += al256(2 * c * (size_t) nf * f);
+    p += al256((size_t) n_mat * c * (size_t) nf * f);
     const ActRef ha = split(c, nf);
     float* dn = (float*) p;
     const size_t vec_off = L.bytes - (gateless ? cpu::exl3_vec_bytes_gateless(ne, nf) : cpu::exl3_vec_bytes(ne, nf));

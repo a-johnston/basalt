@@ -12,6 +12,7 @@
 #include "basalt/core/memcpy_batch.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/elementwise.hpp"
+#include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/router.hpp"
@@ -174,7 +175,10 @@ bool PromptPath::init(std::string& err) {
 }
 
 size_t PromptPath::exl3_h_bytes(const Geometry& g, int rows) {
-    return (size_t) std::min<int64_t>((int64_t) rows * g.n_used, (int64_t) 4096 * g.n_used) * (size_t) g.n_ff_exp * 4;
+    // Size h_ for up to 1024-row slices of gateless EXL3 scratch (~383 MiB at 768->4096->768, k=10), saving ~257 MiB
+    // over the old 640 MiB budget while keeping 10,240 entries/slice (~20 tokens/expert at 512 experts) for full prefill speed.
+    const int64_t cap = std::min<int64_t>((int64_t) rows * g.n_used, (int64_t) 1024 * g.n_used);
+    return bk::exl3_expert_scratch_bytes(cap, g.n_latent, g.n_ff_exp, /*gateless=*/true);
 }
 
 // Placement budget before sharing buffers (the staging apart).

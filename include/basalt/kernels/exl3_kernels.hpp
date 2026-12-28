@@ -23,7 +23,7 @@ bool exl3_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff
 /// The layout of an EXL3 expert blob.
 NativeExpertLayout exl3_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff);
 /// Bytes of scratch `exl3_expert_grouped` needs for `cap_entries` entries.
-size_t exl3_expert_scratch_bytes(int64_t cap_entries, int64_t n_embd, int64_t n_ff);
+size_t exl3_expert_scratch_bytes(int64_t cap_entries, int64_t n_embd, int64_t n_ff, bool gateless = false);
 /// y = x for `n` floats: a token's activation kept for the grouped call.
 void exl3_copy_rows(const float* x, float* y, int64_t n, void* stream);
 

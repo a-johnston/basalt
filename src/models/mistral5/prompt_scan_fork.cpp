@@ -17,7 +17,6 @@ bool PromptPath::alloc_scan_fork(bool protect, uint64_t loan_pool, uint64_t marg
     untouched = loan_pool;
     if (!inp_alias_ || boundary_ >= 0 || routed_) return true;   // opened for a routed read: no pass runs in these buffers
     const Geometry& g = m_.geo();
-    const uint64_t xq_b = ExpertBufs::hidden_bytes(g, rows_);
     const uint64_t ex_b = (uint64_t) rows_ * g.n_used * g.n_latent * sizeof(float);
     const uint64_t floor_m = m_.tier()->free_floor() + margin;
     uint64_t spare = 0;
@@ -33,6 +32,43 @@ bool PromptPath::alloc_scan_fork(bool protect, uint64_t loan_pool, uint64_t marg
     } else {
         spare = free_now > floor_m ? (uint64_t) free_now - floor_m : 0;
     }
+    if (m_.pack().exl3) {
+        // EXL3 routed experts use h_, not eb_.xq_h; only w_->ex_rows needs un-aliasing from w_->proj (saves ~165 MiB).
+        const uint64_t ex_n = scan_fork_align256(ex_b);
+        const uint64_t ex_own = core::cuda_malloc_bytes(ex_b);
+        const uint64_t loan_end = loan_pool & ~uint64_t(255);
+        void* ex = nullptr;
+        const char* where = nullptr;
+        if (spare >= ex_own) {
+            bool opt_ok = true;
+            ex = core::device_take(bufs_.owned, ex_b, opt_ok);
+            if (opt_ok) {
+                where = "owned";
+            } else {
+                const cudaError_t last = cudaPeekAtLastError();
+                if (last != cudaSuccess && last != cudaErrorMemoryAllocation) {
+                    free_all();
+                    err = std::string("cannot allocate scan fork buffers: ") + cudaGetErrorString(last);
+                    return false;
+                }
+                if (last == cudaErrorMemoryAllocation) (void) cudaGetLastError();
+                ex = nullptr;
+            }
+        }
+        if (!ex && loan_end >= ex_n) {
+            ex = bufs_.base + (loan_end - ex_n);
+            untouched = loan_end - ex_n;
+            if (!protect) bufs_.left = untouched;
+            where = "loan";
+        }
+        if (ex) {
+            w_->ex_rows = static_cast<float*>(ex), own_scan_bufs_ = true;
+            basalt::log::info("basalt mistral5", "un-aliased scan fork buffers: %llu MiB (%s)",
+                              (unsigned long long) (ex_b >> 20), where);
+        }
+        return true;
+    }
+    const uint64_t xq_b = ExpertBufs::hidden_bytes(g, rows_);
     for (int attempt = 0; attempt < 2; ++attempt) {
         const ScanForkPlan fp = plan_scan_fork(inp_alias_, boundary_ >= 0, xq_b, ex_b, loan_pool, spare);
         if (fp.mode == ScanForkMode::None) return true;
