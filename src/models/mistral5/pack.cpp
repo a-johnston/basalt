@@ -157,18 +157,15 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         long long l, gu, dt;
         unsigned long long off, by;
         const bool read = (bool) (ls >> l >> gu >> dt >> off >> by);
-        // MXFP4 as Mistral released it, or EXL3, mul1 or EXL3-INT8 (any rates; one codebook for the whole pack)
+        // MXFP4 as Mistral released it, or EXL3 mul1 (any rates)
         const bool in_range = read && gu >= 0 && gu < 256 && dt >= 0 && dt < 256;
         const bool mx = in_range && gu == kTypeMxfp4 && dt == kTypeMxfp4;
         const bool x3 = in_range && kernels::cpu::exl3_supported((int) gu) && kernels::cpu::exl3_supported((int) dt);
-        const bool i8 = x3 && kernels::cpu::exl3_int8((int) gu);
-        if (!read || l < 0 || l >= n_layers || seen[(size_t) l] || !(mx || x3) || (x3 && i8 != kernels::cpu::exl3_int8((int) dt)) ||
-            (!first && (x3 != p.exl3 || i8 != p.exl3_int8))) {
+        if (!read || l < 0 || l >= n_layers || seen[(size_t) l] || !(mx || x3) || (!first && x3 != p.exl3)) {
             err = "experts.layout: bad line '" + line + "'";
             return false;
         }
         p.exl3 = x3;
-        p.exl3_int8 = i8;
         first = false;
         p.experts[(size_t) l] = {(int) gu, (int) dt, off, by};
         seen[(size_t) l] = true;

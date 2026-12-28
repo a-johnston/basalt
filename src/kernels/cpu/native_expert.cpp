@@ -244,7 +244,7 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
         // one trellis codebook per layer: the mul1 ids and the PAIR1 ids do not mix
         if ((!exl3_supported(gu_type) && !stq_pair_supported(gu_type)) ||
             (!exl3_supported(d_type) && !stq_pair_supported(d_type)) || up_type != gu_type ||
-            stq_pair_supported(gu_type) != stq_pair_supported(d_type) || exl3_int8(gu_type) != exl3_int8(d_type)) {
+            stq_pair_supported(gu_type) != stq_pair_supported(d_type)) {
             err = "native experts: an EXL3 layer needs EXL3 gate, up and down of one gate/up type and one codebook";
             return false;
         }

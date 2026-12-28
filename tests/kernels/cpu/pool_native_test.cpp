@@ -541,7 +541,7 @@ int main(int argc, char** argv) {
                         }
             }
         }
-        // Gateless EXL3 experts (Mistral 5's squared ReLU; [up | down | suh_u svh_u suh_d svh_d]), both codebooks, through
+        // Gateless EXL3 mul1 experts (Mistral 5's squared ReLU; [up | down | suh_u svh_u suh_d svh_d]) through
         // the pool's phases against native_gu_rows / native_down_rows.
         {
             constexpr int kGlH = 256, kGlFF = 512;
@@ -550,7 +550,7 @@ int main(int argc, char** argv) {
             std::uniform_real_distribution<float> vecd(0.5f, 1.5f);
             std::vector<float> gx0(kGlH), gx1(kGlH);
             for (int i = 0; i < kGlH; ++i) { gx0[(size_t) i] = gnd(grng); gx1[(size_t) i] = gnd(grng); }
-            for (const int base : {cpu::kExl3I8TypeBase, cpu::kExl3TypeBase}) {
+            for (const int base : {cpu::kExl3TypeBase}) {
                 cpu::NativeFmt gf;
                 if (!cpu::native_fmt(base + 6, base + 7, kGlH, kGlFF, gf, ferr)) {
                     std::printf("FAIL: native_fmt(%d, %d): %s\n", base + 6, base + 7, ferr.c_str());

@@ -11,12 +11,6 @@
 //   inner_r = fma(acc[r], k_inv, off),  off = (1534 k_inv + k_bias) * sum_b d[b] * sum_k q[k]
 //   y       = H (inner) * svh, in float
 // The weight is the codebook's affine form before its rounding to fp16 (within 2^-10 of the fp16 value).
-//
-// EXL3-INT8 (exl3_int8() types) takes the same activation (its input-order qi) and computes
-//   I[b][r] = sum over the block's inputs k of q8[k][r] * q[k]                       exact in int32
-//   acc[r]  = fma((float) I[b][r], d[b], acc[r])                                      blocks in order
-//   inner_r = acc[r] * kExl3I8Scale
-// with q8 the int8 code, so the weight is exact.
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/swiglu.hpp"
@@ -57,15 +51,6 @@ struct Slot {
 };
 constexpr Perm kPermV;
 constexpr Slot kSlotV;
-
-// EXL3-INT8: step t is input 8 (t / 128) + t % 8, output (t / 8) % 16
-struct PermI8 {
-    uint8_t p[256];
-    constexpr PermI8() : p() {
-        for (int t = 0; t < 256; ++t) p[t] = (uint8_t) ((8 * (t / 128) + t % 8) * 16 + (t / 8) % 16);
-    }
-};
-constexpr PermI8 kPermI8V;
 
 uint32_t ld32(const uint8_t* p) {
     uint32_t v;
@@ -122,42 +107,7 @@ void rows_scalar(int k2, const uint8_t* w, int n_in, const Exl3Act* const* a, in
     }
 }
 
-// EXL3-INT8: a run of 8 steps is one output against 8 inputs in order, so the scalar kernel walks the input-order qi.
-void rows_i8_scalar(int k2, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out, int r0,
-                    int r1) {
-    const int kt_n = n_in / 16;
-    const size_t tile = (size_t) 16 * k2;
-    uint16_t st[256];
-    for (int band = r0 / 16; band < r1 / 16; ++band) {
-        const uint8_t* wb = w + (size_t) band * kt_n * tile;
-        float acc[kExl3MaxTokens][16] = {};
-        for (int b = 0; b < kt_n / 8; ++b) {
-            int32_t sum[kExl3MaxTokens][16] = {};
-            for (int kt = 8 * b; kt < 8 * b + 8; ++kt) {
-                exl3_tile_states(wb + (size_t) kt * tile, k2, st);
-                for (int s = 0; s < 256; ++s) {
-                    const int wv = exl3_i8_q(st[s]), in = kPermI8V.p[s] / 16, o = kPermI8V.p[s] % 16;
-                    for (int t = 0; t < nt; ++t) sum[t][o] += wv * a[t]->qi[16 * kt + in];
-                }
-            }
-            for (int t = 0; t < nt; ++t)
-                for (int o = 0; o < 16; ++o) acc[t][o] = std::fma((float) sum[t][o], a[t]->d[b], acc[t][o]);
-        }
-        for (int t = 0; t < nt; ++t)
-            for (int o = 0; o < 16; ++o) out[t][16 * band + o] = acc[t][o] * kExl3I8Scale;
-    }
-}
-
 }  // namespace
-
-const uint8_t kExl3I8Perm[256] = {
-#define P4(i) kPermI8V.p[i], kPermI8V.p[(i) + 1], kPermI8V.p[(i) + 2], kPermI8V.p[(i) + 3]
-#define P16(i) P4(i), P4((i) + 4), P4((i) + 8), P4((i) + 12)
-#define P64(i) P16(i), P16((i) + 16), P16((i) + 32), P16((i) + 48)
-    P64(0), P64(64), P64(128), P64(192)};
-#undef P64
-#undef P16
-#undef P4
 
 const uint8_t kExl3Perm[256] = {
 #define P4(i) kPermV.p[i], kPermV.p[(i) + 1], kPermV.p[(i) + 2], kPermV.p[(i) + 3]
@@ -215,15 +165,13 @@ float exl3_mul1_value(uint32_t state) noexcept { return exl3_mul1_of_sum(exl3_by
 void exl3_dequant_inner(int type, const uint8_t* w, int n_in, int n_out, float* out) {
     const int k2 = exl3_k2(type), kt_n = n_in / 16;
     const size_t tile = (size_t) 16 * k2;
-    const bool i8 = exl3_int8(type);
-    const uint8_t* perm = i8 ? kExl3I8Perm : kExl3Perm;
     uint16_t st[256];
     for (int nt = 0; nt < n_out / 16; ++nt)
         for (int kt = 0; kt < kt_n; ++kt) {
             exl3_tile_states(w + ((size_t) nt * kt_n + kt) * tile, k2, st);
             for (int t = 0; t < 256; ++t)
-                out[(size_t) (16 * nt + perm[t] % 16) * n_in + 16 * kt + perm[t] / 16] =
-                    i8 ? (float) exl3_i8_q(st[t]) * kExl3I8Scale : exl3_mul1_value(st[t]);
+                out[(size_t) (16 * nt + kExl3Perm[t] % 16) * n_in + 16 * kt + kExl3Perm[t] / 16] =
+                    exl3_mul1_value(st[t]);
         }
 }
 
@@ -330,14 +278,6 @@ void exl3_rows(Exl3Isa isa, int type, const uint8_t* w, int n_in, const Exl3Act*
         basalt::log::error("basalt", "exl3_rows: type %d, isa %d, %d tokens, n_in %d, rows [%d, %d) are not supported", type,
                            (int) isa, nt, n_in, r0, r1);
         std::abort();
-    }
-    if (exl3_int8(type)) {   // AVX-512 or the plain C++ (the same bits)
-        if (isa == Exl3Isa::avx512) {
-            exl3_detail::rows_i8_avx512(k2, w, n_in, a, nt, out, r0, r1);
-            return;
-        }
-        rows_i8_scalar(k2, w, n_in, a, nt, out, r0, r1);
-        return;
     }
     if constexpr (platform::kArm64) {
         if (isa == Exl3Isa::neon) {

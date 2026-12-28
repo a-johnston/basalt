@@ -89,7 +89,7 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
                            (long long) cap_groups);
         std::exit(1);
     }
-    // a gateless expert (native_expert_gateless; mul1 or EXL3-INT8): [up | down | suh_u svh_u suh_d svh_d], one matrix
+    // a gateless expert (native_expert_gateless; mul1): [up | down | suh_u svh_u suh_d svh_d], one matrix
     // in, the squared ReLU in the middle
     const bool gateless = L.relu2_cap > 0.0f;
     if (gateless && (!cpu::exl3_supported(L.gu_type) || swiglu_limit > 0.0f || gate_softcap > 0.0f || up_softcap > 0.0f)) {
@@ -127,12 +127,16 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
     PdlScope pdl(true);   // the four after the first start early (the plan and the weights predate the call)
     RowsArgs a{grp_ptr, grp_start, n_groups, xa, gu, gateless ? L.up_off : 0, gateless ? 0 : L.up_off,
                (long long) cap_entries, n_mat, ne, nf};
-    launch_rows_of(L.gu_type, dim3((unsigned) (n_mat * nf / 16), gy), s, a);
+    if (cpu::stq_pair_supported(L.gu_type))
+        launch_pair_rate(cpu::stq_pair_n(L.gu_type), cpu::stq_pair_window(L.gu_type), dim3((unsigned) (n_mat * nf / 16), gy), s, a);
+    else launch_rows(cpu::exl3_k2(L.gu_type), dim3((unsigned) (n_mat * nf / 16), gy), s, a);
     launch_pdl(exl3_mid_kernel, dim3((unsigned) (nf / kHad), ce), dim3(kHad), 0, s, grp_ptr, grp_start, n_groups,
                (const float*) gu, ha, vec_off, (const uint32_t*) nullptr, ne, nf, (long long) cap_entries, swiglu_limit,
                gate_softcap, up_softcap, gateless ? L.relu2_cap : 0.0f);
     RowsArgs d{grp_ptr, grp_start, n_groups, ha, dn, L.down_off, (size_t) 0, (long long) cap_entries, 1, nf, ne};
-    launch_rows_of(L.d_type, dim3((unsigned) (ne / 16), gy), s, d);
+    if (cpu::stq_pair_supported(L.d_type))
+        launch_pair_rate(cpu::stq_pair_n(L.d_type), cpu::stq_pair_window(L.d_type), dim3((unsigned) (ne / 16), gy), s, d);
+    else launch_rows(cpu::exl3_k2(L.d_type), dim3((unsigned) (ne / 16), gy), s, d);
     launch_pdl(exl3_out_kernel, dim3((unsigned) (ne / kHad), ce), dim3(kHad), 0, s, grp_ptr, grp_start, n_groups, ent_dst,
                (const float*) dn, out, vec_off, (const uint32_t*) nullptr, ne, svh_off);
     check("exl3_expert_grouped");
@@ -184,7 +188,9 @@ void exl3_expert_grouped_v8(int64_t n_embd, int64_t n_ff, const unsigned long lo
             RowsArgs a{grp_ptr, grp_start, n_groups, xa, gu, 0, b.up_off, (long long) cap_entries, 2, ne, nf,
                        gu_grp_idx + b.off, nullptr, b.count};
             const dim3 grid((unsigned) (2 * nf / 16), (unsigned) b.count);
-            launch_rows_of(b.type, grid, s, a);
+            if (cpu::stq_pair_supported(b.type))
+                launch_pair_rate(cpu::stq_pair_n(b.type), cpu::stq_pair_window(b.type), grid, s, a);
+            else launch_rows(cpu::exl3_k2(b.type), grid, s, a);
         }
     }
     launch_pdl(exl3_mid_kernel, dim3((unsigned) (nf / kHad), ce), dim3(kHad), 0, s, grp_ptr, grp_start, n_groups,
@@ -198,7 +204,9 @@ void exl3_expert_grouped_v8(int64_t n_embd, int64_t n_ff, const unsigned long lo
             RowsArgs d{grp_ptr, grp_start, n_groups, ha, dn, 0, (size_t) 0, (long long) cap_entries, 1, nf, ne,
                        d_grp_idx + b.off, grp_down_off, b.count};
             const dim3 grid((unsigned) (ne / 16), (unsigned) b.count);
-            launch_rows_of(b.type, grid, s, d);
+            if (cpu::stq_pair_supported(b.type))
+                launch_pair_rate(cpu::stq_pair_n(b.type), cpu::stq_pair_window(b.type), grid, s, d);
+            else launch_rows(cpu::exl3_k2(b.type), grid, s, d);
         }
     }
     launch_pdl(exl3_out_kernel, dim3((unsigned) (ne / kHad), ce), dim3(kHad), 0, s, grp_ptr, grp_start, n_groups, ent_dst,

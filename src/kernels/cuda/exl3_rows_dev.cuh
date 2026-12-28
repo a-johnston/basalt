@@ -16,7 +16,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <type_traits>
 
 namespace basalt::kernels {
 namespace {
@@ -96,12 +95,12 @@ __device__ __forceinline__ void tile_frag(const uint32_t (&st)[8], uint32_t (&a)
 // for the lo parts, with the same sums in the same order, so an entry's result does not depend on the others.  A
 // column past the entries reads the last entry's row and is never written.  The warp's sums go to
 // part[entry][output].
-template<int K2, int N, bool NARROW, int W = 16, bool I8 = false>
+template<int K2, int N, bool NARROW, int W = 16>
 __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, int b0, int b1, const ActRef& x,
                                           size_t row0, int nc, int n_in, float (*part)[16],
                                           uint32_t (*wsmem)[4][32], int lane, bool preloaded) {
     constexpr int TW = tile_words<K2, N>();
-    using LW = std::conditional_t<I8, LaneWinI8<K2>, LaneWin<K2, N, W>>;
+    using LW = LaneWin<K2, N, W>;
     const LW lw(lane);
     const int gid = lane >> 2, tig = lane & 3, nb = n_in / kHad;
     // the entry of B column gid, and of C columns 2 tig, 2 tig + 1
@@ -196,14 +195,9 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
             }
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
-                uint32_t a[4];
-                if constexpr (I8) {
-                    lw.frag(w[i], a);
-                } else {
-                    uint32_t st[8];
-                    lw.states(w[i], st);
-                    tile_frag<K2, N>(st, a);
-                }
+                uint32_t st[8], a[4];
+                lw.states(w[i], st);
+                tile_frag<K2, N>(st, a);
                 mma16816(dh, a, h[i].x, h[i].y);
                 if constexpr (!NARROW) mma16816(dl, a, l[i].x, l[i].y);
             }
@@ -215,10 +209,8 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
         }
         float run[4];
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {   // NARROW: columns 4..7 (lanes with tig 2, 3) are the lo parts of columns 0..3
+        for (int j = 0; j < 4; ++j)   // NARROW: columns 4..7 (lanes with tig 2, 3) are the lo parts of columns 0..3
             run[j] = rh[j] + (NARROW ? __shfl_xor_sync(0xffffffffu, rh[j], 2) : rl[j]);
-            if constexpr (I8) run[j] *= cpu::kExl3I8Scale;
-        }
         if (NARROW && tig >= 2) return;
         if (ec0 < nc) { part[ec0][gid] = run[0]; part[ec0][gid + 8] = run[2]; }
         if (ec1 < nc) { part[ec1][gid] = run[1]; part[ec1][gid + 8] = run[3]; }
@@ -227,18 +219,18 @@ __device__ __forceinline__ void band_rows(const uint32_t* __restrict__ tiles, in
 
 // Up to 8 entries of one expert on one band: each of the block's NWARP warps takes a run of the band's 128-input
 // blocks, and their sums are added in warp order.
-template<int K2, int N, int NWARP, int W = 16, bool I8 = false>
+template<int K2, int N, int NWARP, int W = 16>
 __device__ __forceinline__ void band_entries(const uint32_t* __restrict__ tiles, const ActRef& x, size_t row0, int nc,
                                              int n_in, float* __restrict__ out, int n_out, int band,
                                              float (*part)[8][16], uint32_t (*wsmem)[2][4][32], bool preloaded,
                                              bool more) {
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, nb = n_in / kHad;
     if (nc <= 4)
-        band_rows<K2, N, true, W, I8>(tiles, warp * nb / NWARP, (warp + 1) * nb / NWARP, x, row0, nc, n_in, part[warp],
-                                      N > 0 ? wsmem[warp] : nullptr, lane, preloaded);
+        band_rows<K2, N, true, W>(tiles, warp * nb / NWARP, (warp + 1) * nb / NWARP, x, row0, nc, n_in, part[warp],
+                                  N > 0 ? wsmem[warp] : nullptr, lane, preloaded);
     else
-        band_rows<K2, N, false, W, I8>(tiles, warp * nb / NWARP, (warp + 1) * nb / NWARP, x, row0, nc, n_in, part[warp],
-                                       N > 0 ? wsmem[warp] : nullptr, lane, preloaded);
+        band_rows<K2, N, false, W>(tiles, warp * nb / NWARP, (warp + 1) * nb / NWARP, x, row0, nc, n_in, part[warp],
+                                   N > 0 ? wsmem[warp] : nullptr, lane, preloaded);
     __syncthreads();
     if (threadIdx.x < 16 * nc) {
         const int c = threadIdx.x >> 4, o = threadIdx.x & 15;

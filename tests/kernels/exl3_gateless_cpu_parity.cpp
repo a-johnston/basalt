@@ -1,18 +1,8 @@
-// tests/kernels/exl3_i8_cpu_parity.cpp - the EXL3-INT8 experts' CPU rows (exl3_cpu.hpp; fork-only), every ISA this CPU
-// has, and the gateless (squared ReLU) EXL3 blob of both codebooks.
+// tests/kernels/exl3_gateless_cpu_parity.cpp - the gateless (squared ReLU) EXL3 mul1 experts' CPU rows
+// (exl3_cpu.hpp; fork-only), every ISA this CPU has.
 //
-//     build/exl3_i8_cpu_parity            the checks below
-//     build/exl3_i8_cpu_parity --bench    one Mistral 5 expert per ISA: us per call and GB/s of weights
-//
-// (a) the decoder: exl3_i8_q over every state, kExl3I8Perm, and exl3_dequant_inner on a 32 x 48 matrix at every bitrate
-//     against checksums computed by tools/convert/exl3_int8.py (the converter's byte layout included).
-// (b) a gateless expert at Mistral 5's geometry (768 -> 4096 -> 768, cap 16 and a cap that clamps), EXL3-INT8 at every
-//     bitrate and mul1 at one, and a gated EXL3-INT8 expert, against the expert in double: each ISA within a tolerance,
-//     every ISA bit for bit the scalar one, row ranges against the whole, a token alone against every position of every
-//     group width; the pool's entry points (native_quant_act / native_gu_rows / native_quant_h / native_down_rows) the same.
-// (c) the extremes: all codes -128 against every q at +-32767 (each block's integer at -2^29 + 2^22), and a mixed tile,
-//     1 .. 8 tokens, every ISA bit for bit the scalar one and the all -128 case exact.
-// (d) native_fmt: no mixing of codebooks in a layer; native_fmt_gateless's blob and tail.
+//     build/exl3_gateless_cpu_parity            the checks below
+//     build/exl3_gateless_cpu_parity --bench    one Mistral 5 expert per ISA: us per call and GB/s of weights
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
@@ -43,46 +33,6 @@ constexpr double kRowTol = 1e-2;
 constexpr cpu::Exl3Isa kIsas[] = {cpu::Exl3Isa::scalar, cpu::Exl3Isa::avx2, cpu::Exl3Isa::avx512, cpu::Exl3Isa::neon};
 constexpr int kRates[] = {2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16};
 constexpr int NT = 3;
-
-int decoder_checks() {
-    int failures = 0;
-    uint32_t qsum = 0;
-    for (uint32_t s = 0; s < 65536; ++s) {
-        const int q = cpu::exl3_i8_q(s);
-        if (q < -128 || q > 127) { std::printf("  state %u: code %d out of int8\n", s, q); ++failures; }
-        qsum += (s + 1) * (uint32_t) (q & 0xff);
-    }
-    if (qsum != 0x6af4fbc8u) { std::printf("  int8 codebook: checksum %08x, expected 6af4fbc8\n", qsum); ++failures; }
-    uint32_t psum = 0;
-    for (int t = 0; t < 256; ++t) psum += (uint32_t) (t + 1) * cpu::kExl3I8Perm[t];
-    if (psum != 5307840u) { std::printf("  int8 placement: checksum %u, expected 5307840\n", psum); ++failures; }
-    static const struct { int k2; uint32_t sum; } want[] = {
-        {2, 0x08f6be03u}, {3, 0x08e5fa19u}, {4, 0x08b4d5cau}, {5, 0x08f659e1u}, {6, 0x0923b123u}, {7, 0x090df216u},
-        {8, 0x08e93678u}, {10, 0x0915987bu}, {12, 0x08d9fe08u}, {14, 0x08a92d3du}, {16, 0x08d50bccu}};
-    constexpr int n_in = 32, n_out = 48;
-    for (const auto& w : want) {
-        const int type = cpu::kExl3I8TypeBase + w.k2;
-        std::vector<uint8_t> m(cpu::exl3_matrix_bytes(type, n_in, n_out));
-        for (size_t i = 0; i < m.size(); ++i) m[i] = (uint8_t) (((i * 37 + 11) & 0xff) ^ (((i * i) >> 3) & 0xff));
-        std::vector<float> inner((size_t) n_in * n_out);
-        cpu::exl3_dequant_inner(type, m.data(), n_in, n_out, inner.data());
-        uint32_t sum = 0;
-        bool exact = true;
-        for (size_t i = 0; i < inner.size(); ++i) {
-            const float q = std::nearbyint(inner[i] / cpu::kExl3I8Scale);
-            exact &= q * cpu::kExl3I8Scale == inner[i];
-            sum += (uint32_t) (i + 1) * (uint32_t) ((int) q & 0xff);
-        }
-        if (sum != w.sum || !exact) {
-            std::printf("  dequant at %s bpw: checksum %08x, expected %08x%s\n", bpw(w.k2).c_str(), sum, w.sum,
-                        exact ? "" : " (not whole codes)");
-            ++failures;
-        }
-    }
-    std::printf("int8 decoder vs tools/convert/exl3_int8.py (the codebook, the placement, 11 bitrates): %s\n",
-                failures ? "DIFFER" : "equal");
-    return failures;
-}
 
 struct Expert {
     int ne = 0, nf = 0;
@@ -275,97 +225,23 @@ int parity(const char* name, int gu_type, int d_type, int ne, int nf, float cap,
     return failures;
 }
 
-// All codes -128 (an all-zero trellis: state 0 is the code -128 at every bitrate) against q = +-32767 (a delta at the
-// first input of each block), and a tile mixing the largest and smallest codes; 1 .. 8 tokens, alternately negated.
-int extreme_checks() {
-    constexpr int n_in = 1024, n_out = 64;
-    int qmin = 0, qmax = 0, cmax = 0;
-    for (int c = 0; c < 256; ++c) {
-        const int q = cpu::exl3_i8_q((uint32_t) c * 0x0101u);
-        if (q > qmax) { qmax = q; cmax = c; }
-    }
-    qmin = cpu::exl3_i8_q(0);
-    int failures = 0;
-    std::vector<uint8_t> one((size_t) 2 * n_in);
-    for (int i = 0; i < n_in; ++i) put_f16(one.data() + 2 * i, 1.f);
-    static cpu::Exl3Act act[2];
-    for (int t = 0; t < 2; ++t) {
-        std::vector<float> x((size_t) n_in, 0.f);
-        for (int b = 0; b < n_in / 128; ++b) x[(size_t) 128 * b] = (t ? -1.f : 1.f) * (float) (b + 1);
-        cpu::exl3_prep(cpu::Exl3Isa::scalar, x.data(), one.data(), n_in, act[t]);
-        for (int b = 0; b < n_in / 128; ++b) failures += act[t].qs[b] != (t ? -1 : 1) * 128 * 32767;
-    }
-    const cpu::Exl3Act* ap[cpu::kExl3MaxTokens];
-    for (int t = 0; t < cpu::kExl3MaxTokens; ++t) ap[t] = &act[t & 1];
-    for (const int k2 : {2, 7, 8, 16}) {
-        const int type = cpu::kExl3I8TypeBase + k2;
-        std::vector<uint8_t> w(cpu::exl3_matrix_bytes(type, n_in, n_out));
-        for (int fill = 0; fill < 2; ++fill) {
-            const size_t tile = (size_t) 16 * k2;
-            for (size_t i = 0; i < w.size(); ++i) w[i] = fill == 0 ? 0 : ((i / tile) & 1) ? (uint8_t) cmax : 0;
-            // the scalar kernel's two tokens: every ISA and group width gives token t the output of token t % 2
-            std::vector<float> ref((size_t) 2 * n_out);
-            float* rp[2] = {ref.data(), ref.data() + n_out};
-            cpu::exl3_rows(cpu::Exl3Isa::scalar, type, w.data(), n_in, ap, 2, rp, 0, n_out);
-            for (const cpu::Exl3Isa isa : kIsas) {
-                if (!cpu::exl3_isa_ok(isa)) continue;
-                for (int nt = 1; nt <= cpu::kExl3MaxTokens; ++nt) {
-                    std::vector<float> o((size_t) nt * n_out);
-                    float* op[cpu::kExl3MaxTokens];
-                    for (int t = 0; t < nt; ++t) op[t] = o.data() + (size_t) t * n_out;
-                    cpu::exl3_rows(isa, type, w.data(), n_in, ap, nt, op, 0, n_out);
-                    for (int t = 0; t < nt; ++t)
-                        if (std::memcmp(op[t], rp[t & 1], (size_t) n_out * sizeof(float)) != 0) {
-                            std::printf("  extreme %s k2 %d fill %d nt %d t %d: DIFFERS from scalar\n",
-                                        cpu::exl3_isa_name(isa), k2, fill, nt, t);
-                            ++failures;
-                        }
-                    if (fill == 0)   // every block: -128 * 32767 * 128 * d, d = (b + 1) / sqrt(128) / 32767
-                        for (int t = 0; t < nt; ++t) {
-                            double want = 0;
-                            for (int b = 0; b < n_in / 128; ++b)
-                                want += (double) qmin * 128 * (t % 2 ? -1 : 1) * (b + 1) / std::sqrt(128.0);
-                            want *= (double) cpu::kExl3I8Scale;
-                            for (int r = 0; r < n_out; ++r)
-                                if (std::fabs(op[t][r] - want) > 1e-6 * std::fabs(want)) {
-                                    std::printf("  extreme %s k2 %d nt %d t %d row %d: %.9g, expected %.9g\n",
-                                                cpu::exl3_isa_name(isa), k2, nt, t, r, op[t][r], want);
-                                    ++failures;
-                                    break;
-                                }
-                        }
-                }
-            }
-        }
-    }
-    std::printf("extreme codes (%d, %d) against q = +-32767, 1 .. 8 tokens: %s\n", qmin, qmax, failures ? "FAIL" : "ok");
-    return failures;
-}
-
 int fmt_checks() {
     int failures = 0;
     cpu::NativeFmt f;
     std::string err;
-    const int i8 = cpu::kExl3I8TypeBase + 6, m1 = cpu::kExl3TypeBase + 7;
     auto check = [&](const char* what, bool ok) {
         if (!ok) { std::printf("  %s\n", what); ++failures; }
     };
-    check("native_fmt accepted an EXL3-INT8 up with a mul1 down", !cpu::native_fmt(i8, m1, 768, 4096, f, err));
-    check("native_fmt accepted a mul1 up with an EXL3-INT8 down", !cpu::native_fmt(m1, i8, 768, 4096, f, err));
-    check("type ids: int8 and mul1 apart",
-          cpu::exl3_int8(i8) && !cpu::exl3_int8(m1) && cpu::exl3_supported(i8) && cpu::exl3_k2(i8) == 6 &&
-              cpu::exl3_k2(cpu::kExl3I8TypeBase + 7) == 7 && !cpu::exl3_supported(cpu::kExl3I8TypeBase + 9) &&
-              !cpu::exl3_supported(cpu::kExl3I8TypeBase + 17) && !cpu::exl3_supported(cpu::kExl3I8TypeBase + 1));
-    const bool ok = cpu::native_fmt(i8, cpu::kExl3I8TypeBase + 7, 768, 4096, f, err);
-    check("native_fmt refused an EXL3-INT8 layer", ok);
+    const bool ok = cpu::native_fmt(cpu::kExl3TypeBase + 4, cpu::kExl3TypeBase + 5, 768, 4096, f, err);
+    check("native_fmt refused a mul1 EXL3 layer", ok);
     if (ok) {
         cpu::native_fmt_gateless(f, 16.f);
-        const size_t up = (size_t) 768 * 4096 * 6 / 16, down = (size_t) 4096 * 768 * 7 / 16;
+        const size_t up = (size_t) 768 * 4096 * 4 / 16, down = (size_t) 4096 * 768 * 5 / 16;
         check("native_fmt_gateless: the blob is not [up | down | suh_u svh_u suh_d svh_d]",
               f.up_off == 0 && f.down_off == up && f.tail == (size_t) 4 * (768 + 4096) && f.bytes == up + down + f.tail &&
                   f.relu2_cap == 16.f);
     }
-    std::printf("native_fmt: codebooks apart, the gateless blob: %s\n", failures ? "FAIL" : "ok");
+    std::printf("native_fmt: the gateless blob: %s\n", failures ? "FAIL" : "ok");
     return failures;
 }
 
@@ -373,7 +249,7 @@ void bench(cpu::Exl3Isa isa, int nt) {
     constexpr int ne = 8;
     std::mt19937 rng(1);
     std::vector<Expert> ex(ne);
-    for (auto& e : ex) e.make(cpu::kExl3I8TypeBase + 6, cpu::kExl3I8TypeBase + 7, 768, 4096, 16.f, rng);
+    for (auto& e : ex) e.make(cpu::kExl3TypeBase + 5, cpu::kExl3TypeBase + 5, 768, 4096, 16.f, rng);
     std::vector<float> x, out;
     inputs(x, nt, 768, rng);
     const int it = isa == cpu::Exl3Isa::scalar ? 1 : 8;
@@ -381,7 +257,7 @@ void bench(cpu::Exl3Isa isa, int nt) {
     for (int i = 0; i < it; ++i)
         for (const auto& e : ex) e.run(isa, x.data(), nt, 1, out);
     const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / (it * ne);
-    std::printf("bench Mistral 5 expert (3.0 / 3.5 bpw) %-6s %d token%s: %.1f us, %.2f GB/s of weights\n",
+    std::printf("bench Mistral 5 expert (2.5 bpw mul1) %-6s %d token%s: %.1f us, %.2f GB/s of weights\n",
                 cpu::exl3_isa_name(isa), nt, nt > 1 ? "s" : " ", us, (double) ex[0].f.bytes / (us * 1e3));
 }
 
@@ -394,22 +270,16 @@ int main(int argc, char** argv) {
                 for (const int nt : {1, 2, 4, 8}) bench(isa, nt);
         return 0;
     }
-    int failures = decoder_checks() + extreme_checks() + fmt_checks();
-    const int I8 = cpu::kExl3I8TypeBase;
-    for (const int k2 : kRates) {
-        const std::string n = "int8 gateless " + bpw(k2) + " bpw";
-        failures += parity(n.c_str(), I8 + k2, I8 + k2, 768, 4096, 16.f, 1.f, 200 + (unsigned) k2, k2 == 6 || k2 == 7);
-    }
-    failures += parity("int8 gateless 3.0/3.5 bpw", I8 + 6, I8 + 7, 768, 4096, 16.f, 1.f, 300, true);
-    failures += parity("int8 gateless clamped", I8 + 6, I8 + 7, 768, 4096, 0.75f, 8.f, 301, false);
+    int failures = fmt_checks();
     failures += parity("mul1 gateless 3.0/3.5 bpw", cpu::kExl3TypeBase + 6, cpu::kExl3TypeBase + 7, 768, 4096, 16.f, 1.f,
-                       302, false);
+                       302, true);
+    failures += parity("mul1 gateless clamped", cpu::kExl3TypeBase + 4, cpu::kExl3TypeBase + 5, 768, 4096, 0.75f, 8.f,
+                       301, false);
     for (const int k2 : kRates) {   // every mul1 rate, as an ExLlamaV3 export of Mistral 5 carries them (fork-only)
         const std::string n = "mul1 gateless " + bpw(k2) + " bpw";
         failures += parity(n.c_str(), cpu::kExl3TypeBase + k2, cpu::kExl3TypeBase + k2, 768, 4096, 16.f, 1.f,
-                           320 + (unsigned) k2, false);
+                           320 + (unsigned) k2, k2 == 4 || k2 == 5);
     }
-    failures += parity("int8 gated 3.0/3.5 bpw", I8 + 6, I8 + 7, 2560, 640, 0.f, 1.f, 303, false);
-    std::printf("exl3_i8_cpu_parity: %d failures\n", failures);
+    std::printf("exl3_gateless_cpu_parity: %d failures\n", failures);
     return failures ? 1 : 0;
 }

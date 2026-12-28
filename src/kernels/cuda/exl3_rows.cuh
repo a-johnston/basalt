@@ -37,7 +37,7 @@ namespace {
 
 // Grid (bands of every matrix, groups side by side), 32 NWARP threads: a block per band; a block row strides over
 // the groups past the grid's.
-template<int K2, int N, int NWARP, int W = 16, bool I8 = false>
+template<int K2, int N, int NWARP, int W = 16>
 __device__ __forceinline__ void exl3_rows_stage(const RowsArgs& a, unsigned bx, unsigned by,
                                                 float (*part)[8][16], uint32_t (*wsmem)[2][4][32]) {
     constexpr int TW = tile_words<K2, N>();
@@ -78,18 +78,18 @@ __device__ __forceinline__ void exl3_rows_stage(const RowsArgs& a, unsigned bx, 
         const int e0 = a.grp_start[g], e1 = a.grp_start[g + 1];
         const bool more_groups = bi + (int) gridDim.y < ng;
         for (int e = e0; e < e1; e += 8)
-            band_entries<K2, N, NWARP, W, I8>(tiles, xm, (size_t) e, min(8, e1 - e), a.n_in, om + (size_t) e * a.n_out,
-                                              a.n_out, band, part, wsmem, preloaded && (bi == (int) by) && (e == e0),
-                                              e + 8 < e1 || more_groups);
+            band_entries<K2, N, NWARP, W>(tiles, xm, (size_t) e, min(8, e1 - e), a.n_in, om + (size_t) e * a.n_out,
+                                          a.n_out, band, part, wsmem, preloaded && (bi == (int) by) && (e == e0),
+                                          e + 8 < e1 || more_groups);
     }
 }
 
-template<int K2, int N, int NWARP, int W = 16, bool I8 = false>
+template<int K2, int N, int NWARP, int W = 16>
 __global__ void __launch_bounds__(32 * NWARP, N > 0 ? (NWARP == 4 ? 6 : (NWARP == 5 ? 4 : (NWARP == 6 ? 4 : 3))) : 1)
 exl3_rows_kernel(RowsArgs a) {
     __shared__ float part[NWARP][8][16];
     __shared__ uint32_t wsmem[N > 0 ? NWARP : 1][2][4][32];
-    exl3_rows_stage<K2, N, NWARP, W, I8>(a, blockIdx.x, blockIdx.y, part, wsmem);
+    exl3_rows_stage<K2, N, NWARP, W>(a, blockIdx.x, blockIdx.y, part, wsmem);
 }
 
 }  // namespace

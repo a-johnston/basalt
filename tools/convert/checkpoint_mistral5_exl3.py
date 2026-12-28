@@ -1,8 +1,7 @@
 """A mistral5 pack from an ExLlamaV3 checkpoint of Mistral 5 Nano under Hugging Face transformers names (turboderp's
 NemoChonk-Nano-95B-A7B-Preview-exl3: config.json with model_type nemochonk, tekken.json, quantization_config.json,
-model-NNNNN-of-NNNNN.safetensors), for tools/convert/convert.py --checkpoint.  Fork-only, beside
-checkpoint_mistral5_exl3int8.py (shelf's EXL3-INT8 export under the release's names), whose plan, expert blobs and
-checks it shares; the codebook here is ExLlamaV3's mul1.
+model-NNNNN-of-NNNNN.safetensors), for tools/convert/convert.py --checkpoint.  Fork-only; uses ExLlamaV3's mul1
+codebook.
 
 The tensors are read under the consolidated release's names (checkpoint_mistral5's plan): transformers' layer N is the
 N-th mixer of hybrid_layer_pattern with the FFN after it, and the release names sublayers, an MoE under its mixer's
@@ -39,7 +38,6 @@ import time
 import numpy as np
 
 import checkpoint_mistral5 as M5
-import checkpoint_mistral5_exl3int8 as M5X
 import exl3 as X
 import exl3_checkpoint as XC
 import model_sections as S
@@ -49,6 +47,10 @@ from model_file import TENSOR_ALIGN, Stream  # noqa: E402
 
 TYPE_BASE = 160          # engine type id of a mul1 EXL3 matrix: TYPE_BASE + 2 K
 ROWS_PER_JOB = 2048
+EXPERTS_PER_JOB = 16
+DTYPE = {"I16": "<i2", "F16": "<f2", "I32": "<i4", "I8": "i1", "BF16": "<u2", "F32": "<f4"}
+ITEMSIZE = {"I16": 2, "F16": 2, "I32": 4, "I8": 1, "BF16": 2, "F32": 4, "U8": 1}
+SHARD = re.compile(r"model-(\d+)-of-(\d+)\.safetensors")
 SKIP = re.compile(r"model\.(vision_tower|multi_modal_projector)\.")
 MIXER = {"q_proj": "wq", "k_proj": "wk", "v_proj": "wv", "o_proj": "wo", "o_gate_proj": "wo_gate", "o_norm": "o_norm",
          "decay_proj": "w_decay", "beta_proj": "w_beta", "A_log": "decay.A_log", "dt_bias": "decay.dt_bias",
@@ -153,16 +155,41 @@ def params_from_config(cfg: dict) -> dict:
     return prm
 
 
+def _read(loc, count=None, offset_items=0) -> np.ndarray:
+    """A tensor (path, offset, dtype, shape, bytes) or `count` of its values from item `offset_items`."""
+    p, off, dt, shape, n = loc
+    size = ITEMSIZE[dt]
+    if count is None:
+        count = n // size
+    return np.fromfile(p, dtype=DTYPE[dt], count=count, offset=off + offset_items * size)
+
+
+def _base(src: str) -> str:
+    if not src.endswith(".weight"):
+        raise S.ConvertError(f"{src}: not a weight")
+    return src[: -len(".weight")]
+
+
+def _bf16_rne(x: np.ndarray) -> bytes:
+    u = np.ascontiguousarray(x, dtype=np.float32).view(np.uint32)
+    return ((u + np.uint32(0x7FFF) + ((u >> np.uint32(16)) & np.uint32(1))) >> np.uint32(16)).astype("<u2").tobytes()
+
+
+def _output_major(trellis: np.ndarray) -> np.ndarray:
+    """A trellis [k/16, n/16, words] as the engine stores it: tile (kt, nt) at nt * k/16 + kt."""
+    return np.ascontiguousarray(trellis.transpose(1, 0, 2))
+
+
 def _f16_to_bf16(raw: bytes) -> tuple[bytes, int]:
     """F16 values rounded once to BF16, and how many were not BF16 values already."""
     x = np.frombuffer(raw, dtype="<f2").astype(np.float32)
-    out = M5X._bf16_rne(x)
+    out = _bf16_rne(x)
     back = (np.frombuffer(out, dtype="<u2").astype(np.uint32) << np.uint32(16)).view(np.float32)
     return out, int((back != x).sum())
 
 
-class Checkpoint(M5X.Checkpoint):
-    """checkpoint_mistral5_exl3int8.Checkpoint of a transformers EXL3 checkpoint: every tensor under its release
+class Checkpoint(M5.Checkpoint):
+    """checkpoint_mistral5.Checkpoint of a transformers EXL3 checkpoint: every tensor under its release
     name (`orig` maps back), params rebuilt from config.json, the mul1 marker on every EXL3 matrix."""
 
     def __init__(self, d):
@@ -175,11 +202,11 @@ class Checkpoint(M5X.Checkpoint):
         self.quant = json.loads((self.dir / "quantization_config.json").read_text(encoding="utf-8"))
         if self.quant.get("quant_method") != "exl3" or self.quant.get("codebook") != "mul1":
             raise S.ConvertError("quantization_config.json: an exl3 checkpoint with the mul1 codebook is expected")
-        self.files = sorted(p for p in self.dir.glob("model-*-of-*.safetensors") if M5X.SHARD.fullmatch(p.name))
+        self.files = sorted(p for p in self.dir.glob("model-*-of-*.safetensors") if SHARD.fullmatch(p.name))
         if not self.files:
             raise S.ConvertError(f"{self.dir}: no model-*-of-*.safetensors")
-        want = int(M5X.SHARD.fullmatch(self.files[0].name).group(2))
-        if sorted(int(M5X.SHARD.fullmatch(p.name).group(1)) for p in self.files) != list(range(1, want + 1)):
+        want = int(SHARD.fullmatch(self.files[0].name).group(2))
+        if sorted(int(SHARD.fullmatch(p.name).group(1)) for p in self.files) != list(range(1, want + 1)):
             raise S.ConvertError(f"{self.dir}: {len(self.files)} of {want} model shards")
         pattern = self.params["hybrid_layer_pattern"]
         self.t, self.orig = {}, {}
@@ -194,7 +221,7 @@ class Checkpoint(M5X.Checkpoint):
                 if name in self.t:
                     raise S.ConvertError(f"{k} and {self.orig[name]} are both {name}")
                 a, b = v["data_offsets"]
-                size = M5X.ITEMSIZE.get(v["dtype"])
+                size = ITEMSIZE.get(v["dtype"])
                 if size is None or size * int(np.prod(v["shape"], dtype=np.int64)) != b - a:
                     raise S.ConvertError(f"{k} in {p.name}: {v['dtype']} {v['shape']} in {b - a} bytes")
                 self.t[name] = (str(p), base + a, v["dtype"], list(v["shape"]), b - a)
@@ -208,7 +235,7 @@ class Checkpoint(M5X.Checkpoint):
                 continue
             if loc[2] != "I32" or loc[3]:
                 raise S.ConvertError(f"{self.orig[k]} is {loc[2]} {loc[3]}, expected an I32 scalar")
-            m = int(M5X._read(loc)[0]) & 0xFFFFFFFF
+            m = int(_read(loc)[0]) & 0xFFFFFFFF
             if m != X.MUL1_MULT:
                 raise S.ConvertError(f"{self.orig[k]} holds {m:#x}, expected {X.MUL1_MULT:#x} (the mul1 codebook)")
 
@@ -222,12 +249,21 @@ class Checkpoint(M5X.Checkpoint):
             return super().values(name, rows)
         if rows is not None:
             raise S.ConvertError(f"{name}: an F16 tensor is read whole")
-        return M5X._read(self.t[name]).astype(np.float32).reshape(self.t[name][3])
+        return _read(self.t[name]).astype(np.float32).reshape(self.t[name][3])
 
     def exl3(self, base: str, n_in: int, n_out: int):
-        out = super().exl3(base, n_in, n_out)
-        self.used.update(base + s for s in (".trellis", ".suh", ".svh", ".mul1"))
-        return out
+        """The trellis, suh, svh of an EXL3 mul1 matrix of n_in inputs and n_out outputs; its bitrate in half bits."""
+        tr = self.need(base + ".trellis", "I16")
+        if len(tr[3]) != 3 or tr[3][:2] != [n_in // 16, n_out // 16]:
+            raise S.ConvertError(f"{base}.trellis: shape {tr[3]}, expected [{n_in // 16}, {n_out // 16}, words]")
+        try:
+            k2 = X.k2_of_words(tr[3][2])
+        except X.Exl3Error as e:
+            raise S.ConvertError(f"{base}.trellis: {e}") from e
+        suh = self.need(base + ".suh", "F16", [n_in])
+        svh = self.need(base + ".svh", "F16", [n_out])
+        self.need(base + ".mul1", "I32", [])
+        return tr, suh, svh, k2
 
     def unused(self) -> list[str]:
         return sorted(self.orig[k] for k in self.t if k not in self.used)
@@ -237,13 +273,13 @@ def _dense_dtype(ck, src: str, shape) -> str:
     return ck.need(src, ("BF16", "F16", "F32"), shape)[2]
 
 
-class Plan(M5X.Plan):
+class Plan(M5.Plan):
     """checkpoint_mistral5.Plan with the matrices read from their mul1 EXL3, F16, BF16 or F32 forms."""
 
     def mx(self, name, srcs, rows, cols, own=False):
         parts = []
         for s, r in zip(srcs, rows):
-            b = M5X._base(s)
+            b = _base(s)
             if b + ".trellis" in self.ck.t:
                 tr, suh, svh, _ = self.ck.exl3(b, cols, r)
                 parts.append(("mul1", (tr, suh, svh), r))
@@ -253,7 +289,7 @@ class Plan(M5X.Plan):
         self.add(name, "MXFP8", [sum(rows), cols], ("mx", parts, cols), "mxfp8_own_from_" + how)
 
     def bf16(self, name, src, shape):
-        b = M5X._base(src)
+        b = _base(src)
         if b + ".trellis" in self.ck.t and b + ".signs" in self.ck.t:
             tr = self.ck.need(b + ".trellis", "I16")
             sg = self.ck.need(b + ".signs", "F16")
@@ -319,17 +355,34 @@ class Plan(M5X.Plan):
 
 def _dense_rows(loc, r0: int, r1: int, cols: int) -> np.ndarray:
     t, dt = loc
-    raw = M5X._read(t, (r1 - r0) * cols, r0 * cols)
+    raw = _read(t, (r1 - r0) * cols, r0 * cols)
     if dt == "BF16":
         return M5.bf16_to_f32(raw.tobytes(), [r1 - r0, cols])
     return raw.astype(np.float32).reshape(r1 - r0, cols)
+
+
+def _expert_job(batch):
+    """Blobs of some experts: per expert the w1 and w2 (trellis, suh, svh) reads."""
+    out = []
+    for label, mats in batch:
+        tr, vec = [], []
+        for tr_loc, suh_loc, svh_loc in mats:
+            t = _read(tr_loc).reshape(tr_loc[3])
+            tr.append(_output_major(t).tobytes())
+            for loc in (suh_loc, svh_loc):
+                v = _read(loc)
+                if not np.isfinite(v).all():
+                    return f"{label}: a scale vector with a non-finite value"
+                vec.append(v.tobytes())
+        out += tr + vec
+    return b"".join(out)
 
 
 def _job(args):
     kind = args[0]
     try:
         if kind == "experts":
-            return M5X._expert_job(args[1])
+            return _expert_job(args[1])
         _, loc, r0, r1, cols = args
         if kind == "mx_mul1":
             x = XC._exl3_rows(loc, r0, r1 - r0)
@@ -346,23 +399,53 @@ def _job(args):
             return f"unknown job {kind}"
         if not np.isfinite(x).all():
             return "a non-finite value"
-        return M5.mxfp8_scaled(x, None) if kind.startswith("mx_") else M5X._bf16_rne(x)
+        return M5.mxfp8_scaled(x, None) if kind.startswith("mx_") else _bf16_rne(x)
     except (S.ConvertError, X.Exl3Error) as e:
         return str(e)
 
 
-class Experts(M5X.Experts):
-    """checkpoint_mistral5_exl3int8.Experts with the mul1 types."""
+class Experts:
+    """The `experts` section: per MoE layer (the MTP block's last) n_expert gateless blobs of [w1 | w2 | vectors]."""
 
     def __init__(self, ck: Checkpoint, g: M5.Geometry):
-        super().__init__(ck, g)
-        self.layers = [(li, gu - M5X.TYPE_BASE + TYPE_BASE, dt - M5X.TYPE_BASE + TYPE_BASE, off, blob)
-                       for li, gu, dt, off, blob in self.layers]
+        self.ck, self.g = ck, g
+        self.prefixes = [f"layers.{i}." for i in g.moe] + (["mtp_layers.0."] if g.mtp else [])
+        self.layers, self.specs = [], []
+        off = 0
+        for li, p in enumerate(self.prefixes):
+            k2s, specs = set(), []
+            for e in range(g.n_expert):
+                mats = []
+                for role, n_in, n_out in (("w1", g.latent, g.ff_exp), ("w2", g.ff_exp, g.latent)):
+                    tr, suh, svh, k2 = ck.exl3(f"{p}experts.{e}.{role}", n_in, n_out)
+                    k2s.add((role, k2))
+                    mats.append((tr, suh, svh))
+                specs.append((f"{p}expert {e}", mats))
+            up = sorted(k for r, k in k2s if r == "w1")
+            dn = sorted(k for r, k in k2s if r == "w2")
+            if len(up) != 1 or len(dn) != 1:
+                raise S.ConvertError(f"{p}experts: up bitrates {[u / 2 for u in up]}, down {[d / 2 for d in dn]}; "
+                                     "a layer takes one of each")
+            gu, dt = TYPE_BASE + up[0], TYPE_BASE + dn[0]
+            blob = (g.latent * g.ff_exp * up[0] // 16 + g.ff_exp * g.latent * dn[0] // 16 +
+                    4 * (g.latent + g.ff_exp))
+            self.layers.append((li, gu, dt, off, blob))
+            self.specs.append(specs)
+            off += blob * g.n_expert
+        self.total = off
 
     def layout_text(self) -> bytes:
         head = (f"# experts v6: layer gu_type d_type offset blob_bytes (n_expert {self.g.n_expert}, total {self.total}; "
                 f"blob [up | down | suh_u svh_u suh_d svh_d], no gate; EXL3 mul1 types {TYPE_BASE} + 2 K)\n")
         return (head + "".join(f"{l} {gu} {dt} {o} {b}\n" for l, gu, dt, o, b in self.layers)).encode()
+
+    def jobs(self):
+        for specs in self.specs:
+            for e0 in range(0, len(specs), EXPERTS_PER_JOB):
+                yield ("experts", specs[e0:e0 + EXPERTS_PER_JOB])
+
+    def types(self) -> str:
+        return ", ".join(sorted({f"up {gu} down {dt}" for _, gu, dt, _, _ in self.layers}))
 
 
 def build(a, Job, fingerprint, die) -> None:

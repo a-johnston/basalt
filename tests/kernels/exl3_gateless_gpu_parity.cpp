@@ -1,16 +1,8 @@
-// tests/kernels/exl3_i8_gpu_parity.cpp - the EXL3-INT8 experts and the gateless (squared ReLU) EXL3 experts on the GPU
+// tests/kernels/exl3_gateless_gpu_parity.cpp - the gateless (squared ReLU) EXL3 mul1 experts on the GPU
 // (exl3_kernels.hpp through native_expert_grouped; fork-only).
 //
-//     build/exl3_i8_gpu_parity            the checks below
-//     build/exl3_i8_gpu_parity --bench    the grouped decode of Mistral 5's experts: us per call, GB/s of weights
-//
-// Per expert form (EXL3-INT8 gateless at Mistral 5's geometry, 768 -> 4096 -> 768 at cap 16, every bitrate; EXL3-INT8
-// gated at 2560 x 640; mul1 gateless at 768 x 4096, every bitrate):
-// (a) native_expert_layout + native_expert_gateless agree with native_fmt + native_fmt_gateless;
-// (b) native_expert_act_rows + native_expert_grouped, several experts and up to 11 entries each, within a tolerance
-// of the expert in double (exl3_dequant_inner's exact codes, the transforms, the activation);
-// (c) an entry's result is bit for bit the same alone as among the others, and with one block row striding over the
-// groups.
+//     build/exl3_gateless_gpu_parity            the checks below
+//     build/exl3_gateless_gpu_parity --bench    the grouped decode of Mistral 5's experts: us per call, GB/s of weights
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
@@ -240,36 +232,38 @@ int check_form(const Form& fm, unsigned seed, cudaStream_t s) {
 }
 
 void bench(cudaStream_t s) {
-    // Mistral 5 decode: 10 experts of one token each, 3.0 / 3.5 bpw, the latent 768 -> 4096 -> 768
-    const Form fm{"bench", cpu::kExl3I8TypeBase + 6, cpu::kExl3I8TypeBase + 7, 768, 4096, 16.f};
-    constexpr int G = 64;
-    std::mt19937 rng(1);
-    Experts ex;
-    if (!ex.make(fm, G, rng)) return;
-    for (const int n_ent : {1, 10, 40}) {
-        std::vector<float> x;
-        inputs(x, 1, fm.ne, rng);
-        Plan plan;
-        for (int e = 0; e < n_ent; ++e) plan.push_back({(e * 7) % G, {0}});
-        Run r(ex, n_ent, 1);
-        std::vector<float> res;
-        r.run(plan, x, res, 0, s);
-        constexpr int it = 200;
-        cudaEvent_t a, b;
-        CK(cudaEventCreate(&a));
-        CK(cudaEventCreate(&b));
-        CK(cudaEventRecord(a, s));
-        for (int i = 0; i < it; ++i)
-            k::native_expert_grouped(ex.L, r.ptr, r.start, r.count, r.dst, r.tok, ex.G, r.cap, r.act, r.scr, r.out, s, 0);
-        CK(cudaEventRecord(b, s));
-        CK(cudaEventSynchronize(b));
-        float ms = 0;
-        CK(cudaEventElapsedTime(&ms, a, b));
-        const double us = 1e3 * ms / it;
-        std::printf("bench %d expert%s x 1 token (3.0 / 3.5 bpw, 768 x 4096): %.1f us, %.1f GB/s of weights\n", n_ent,
-                    n_ent > 1 ? "s" : "", us, (double) ex.f.bytes * n_ent / (us * 1e3));
-        cudaEventDestroy(a);
-        cudaEventDestroy(b);
+    // Mistral 5 decode: 10 experts of one token each, 2.0 and 2.5 bpw mul1, the latent 768 -> 4096 -> 768
+    for (const int k2 : {4, 5}) {
+        const Form fm{"bench", cpu::kExl3TypeBase + k2, cpu::kExl3TypeBase + k2, 768, 4096, 16.f};
+        constexpr int G = 64;
+        std::mt19937 rng(1);
+        Experts ex;
+        if (!ex.make(fm, G, rng)) return;
+        for (const int n_ent : {1, 10, 40}) {
+            std::vector<float> x;
+            inputs(x, 1, fm.ne, rng);
+            Plan plan;
+            for (int e = 0; e < n_ent; ++e) plan.push_back({(e * 7) % G, {0}});
+            Run r(ex, n_ent, 1);
+            std::vector<float> res;
+            r.run(plan, x, res, 0, s);
+            constexpr int it = 200;
+            cudaEvent_t a, b;
+            CK(cudaEventCreate(&a));
+            CK(cudaEventCreate(&b));
+            CK(cudaEventRecord(a, s));
+            for (int i = 0; i < it; ++i)
+                k::native_expert_grouped(ex.L, r.ptr, r.start, r.count, r.dst, r.tok, ex.G, r.cap, r.act, r.scr, r.out, s, 0);
+            CK(cudaEventRecord(b, s));
+            CK(cudaEventSynchronize(b));
+            float ms = 0;
+            CK(cudaEventElapsedTime(&ms, a, b));
+            const double us = 1e3 * ms / it;
+            std::printf("bench %2d expert%s x 1 token (%s bpw mul1, 768 x 4096): %6.1f us, %6.1f GB/s of weights\n",
+                        n_ent, n_ent > 1 ? "s" : " ", bpw(k2).c_str(), us, (double) ex.f.bytes * n_ent / (us * 1e3));
+            cudaEventDestroy(a);
+            cudaEventDestroy(b);
+        }
     }
 }
 
@@ -283,21 +277,15 @@ int main(int argc, char** argv) {
         return 0;
     }
     int failures = 0;
-    const int I8 = cpu::kExl3I8TypeBase;
-    std::vector<std::string> names;
-    for (const int k2 : kRates) names.push_back("int8 gateless " + bpw(k2) + " bpw");
-    for (size_t i = 0; i < std::size(kRates); ++i)
-        failures += check_form({names[i].c_str(), I8 + kRates[i], I8 + kRates[i], 768, 4096, 16.f}, 400 + (unsigned) i, s);
-    failures += check_form({"int8 gateless 3.0/3.5 bpw", I8 + 6, I8 + 7, 768, 4096, 16.f}, 500, s);
-    failures += check_form({"int8 gateless 3.0/3.5 c 0.75", I8 + 6, I8 + 7, 768, 4096, 0.75f}, 501, s);
-    failures += check_form({"int8 gated 3.0/3.5 bpw", I8 + 6, I8 + 7, 2560, 640, 0.f}, 502, s);
     failures += check_form({"mul1 gateless 3.0/3.5 bpw", cpu::kExl3TypeBase + 6, cpu::kExl3TypeBase + 7, 768, 4096, 16.f},
                            503, s);
+    failures += check_form({"mul1 gateless 2.0/2.5 c 0.75", cpu::kExl3TypeBase + 4, cpu::kExl3TypeBase + 5, 768, 4096, 0.75f},
+                           504, s);
     std::vector<std::string> m1names;   // every mul1 rate, as an ExLlamaV3 export of Mistral 5 carries them (fork-only)
     for (const int k2 : kRates) m1names.push_back("mul1 gateless " + bpw(k2) + " bpw");
     for (size_t i = 0; i < std::size(kRates); ++i)
         failures += check_form({m1names[i].c_str(), cpu::kExl3TypeBase + kRates[i], cpu::kExl3TypeBase + kRates[i], 768,
                                 4096, 16.f}, 600 + (unsigned) i, s);
-    std::printf("exl3_i8_gpu_parity: %d failures\n", failures);
+    std::printf("exl3_gateless_gpu_parity: %d failures\n", failures);
     return failures ? 1 : 0;
 }

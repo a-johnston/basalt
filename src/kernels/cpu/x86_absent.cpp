@@ -142,9 +142,6 @@ void rows_avx2_vnni(int, const uint8_t*, int, const Exl3Act* const*, int, float*
     absent("exl3 rows_avx2_vnni");
 }
 void rows_avx512(int, const uint8_t*, int, const Exl3Act* const*, int, float* const*, int, int) { absent("exl3 rows_avx512"); }
-void rows_i8_avx512(int, const uint8_t*, int, const Exl3Act* const*, int, float* const*, int, int) {
-    absent("exl3 rows_i8_avx512");
-}
 void prep_avx2(const float*, const uint8_t*, int, Exl3Act&) { absent("exl3 prep_avx2"); }
 void prep_stq_avx2(const float*, const uint8_t*, int, int, Exl3Act&) { absent("stq prep_stq_avx2"); }
 void finish_avx2(float*, const uint8_t*, int, int) { absent("exl3 finish_avx2"); }

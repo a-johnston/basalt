@@ -18,8 +18,8 @@
     python3 tools/convert/convert.py --checkpoint INKLING2_DIR --out MODEL.basalt [--dflash2 DFLASH2_DIR] [--trunk bf16] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint ERNIE55_DIR --out MODEL.basalt [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint MISTRAL5_DIR --out MODEL.basalt [--no-vision] [--name NAME] [--workers N] [--force]
-        (MISTRAL5_DIR: Mistral's release, or shelf's EXL3-INT8 export with quantization_config.json: checkpoint_mistral5_exl3int8.py,
-         or an ExLlamaV3 checkpoint under transformers names, config.json of model_type nemochonk: checkpoint_mistral5_exl3.py)
+        (MISTRAL5_DIR: Mistral's release, or an ExLlamaV3 checkpoint under transformers names, config.json of model_type
+         nemochonk: checkpoint_mistral5_exl3.py)
     python3 tools/convert/convert.py --sections-from BASE.basalt --exl3 DIR --out MODEL.basalt [--dense-q8-0] [--ngram-from-base] \\
         [--name NAME] [--workers N] [--force]
 
@@ -765,10 +765,6 @@ def main():
         if (Path(a.checkpoint) / "params.json").is_file() and (Path(a.checkpoint) / "tekken.json").is_file():
             if a.drafter or a.head:
                 ap.error("--drafter and --head go with a qwen35 checkpoint")
-            if (Path(a.checkpoint) / "quantization_config.json").is_file():   # shelf's EXL3-INT8 export (fork-only)
-                import checkpoint_mistral5_exl3int8 as M5X
-                M5X.build(a, Job, fingerprint, die)
-                return
             import checkpoint_mistral5 as M5
             M5.build(a, Job, fingerprint, die)
             return
