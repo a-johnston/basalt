@@ -21,11 +21,11 @@ namespace basalt::kernels {
 namespace {
 
 #define EXL3_RATES(X) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(10) X(12) X(14) X(16)
-#define EXL3_ROWS_FALLBACK_RATES(X) X(2) X(3) X(4) X(5) X(10) X(12) X(14) X(16)
+#define EXL3_ROWS_FALLBACK_RATES(X) X(2) X(3) X(10) X(12) X(14) X(16)
 // a band's warps: five where the input's 128-value blocks split evenly over them, six for a 768-wide input (nb == 6), else eight
 template<int NWARP>
 void launch_rows_w(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a) {
-    if (k2 == 6 || k2 == 7 || k2 == 8) {
+    if (k2 >= 4 && k2 <= 8) {
         const int pbands_total = a.n_mat * (a.n_out / 32);
         const bool use_bp = (a.n_out % 32 == 0) && ((long long) pbands_total * grid.y >= 256) &&
                             (pbands_total >= 64 || (long long) pbands_total * grid.y >= 512);
@@ -36,7 +36,7 @@ void launch_rows_w(int k2, dim3 grid, cudaStream_t s, const RowsArgs& a) {
         if (use_bp) launch_pdl(exl3_mul1_bands_kernel<K2, NWARP, 2>, g2, dim3(32 * NWARP), 0, s, a);        \
         else launch_pdl(exl3_mul1_bands_kernel<K2, NWARP, 1>, g2, dim3(32 * NWARP), 0, s, a);               \
         break;
-            XM(6) XM(7) XM(8)
+            XM(4) XM(5) XM(6) XM(7) XM(8)
 #undef XM
         }
         return;

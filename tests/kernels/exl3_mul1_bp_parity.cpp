@@ -75,7 +75,7 @@ int mul1_band_pair_gpu_check(cudaStream_t s) {
         {1280, 1024, false, "1280x1024-nb10-nw5"},
         {4096, 768, false, "4096x768-nb32-nw8"},
     };
-    constexpr int kKs[3] = {6, 7, 8};
+    constexpr int kKs[5] = {4, 5, 6, 7, 8};
     constexpr int kNcs[8] = {1, 2, 4, 5, 8, 12, 13, 19};
     constexpr int kGroupsBp = 24;   // guarantees NBANDS=2 for all 3 geometries (pbands=32,128,24 -> 768,3072,576 >= 512)
     constexpr int kCapBp = 12 + 19 + 13 + (kGroupsBp - 3);   // max entries across single- and multi-chunk checks

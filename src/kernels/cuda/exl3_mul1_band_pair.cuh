@@ -1,4 +1,4 @@
-// src/kernels/cuda/exl3_mul1_band_pair.cuh - fused band-pair cp.async.cg mul1 kernel (K2 = 6, 7, 8) for
+// src/kernels/cuda/exl3_mul1_band_pair.cuh - fused band-pair cp.async.cg mul1 kernel (K2 = 4, 5, 6, 7, 8) for
 // exl3_kernels.cu.  Processes 1 or 2 contiguous output bands ([NBANDS * pb .. NBANDS * pb + NBANDS)) per block,
 // streams 16-byte chunks into warp-private SMEM with a 2-stage cp.async.cg pipeline (L1 bypass for weights, keeping
 // activations hot in L1), reuses activations 2x in registers across band pairs, and retains single-block W_up weights
@@ -18,20 +18,27 @@
 namespace basalt::kernels {
 namespace {
 
-// Compile-time mul1 bit-window extractor for K2 in {6, 7, 8} using integer ALU ext16 (LOP3/SHR) to keep PRMT free
-// for tile_frag<K2, 0>.  Specializes K2 == 8 (W = 32, 4 bits/step) to NW = 2 SMEM loads per tile.
+// Compile-time mul1 bit-window extractor for K2 in {4, 5, 6, 7, 8} using integer ALU ext16 (LOP3/SHR) to keep PRMT free
+// for tile_frag<K2, 0>.  Specializes K2 == 4 (W = 16, 2 bits/step, 1 window) and K2 == 8 (W = 32, 4 bits/step) to
+// NW = 2 SMEM loads per tile.
 template<int K2>
 struct FastMul1LaneWin {
     static constexpr int W = 4 * K2;
-    static constexpr int NW = (K2 == 8) ? 2 : 4;
-    int idx_k8[K2 == 8 ? 2 : 1];
+    static constexpr int NW = (K2 == 4 || K2 == 8) ? 2 : 4;
+    int idx2[(K2 == 4 || K2 == 8) ? 2 : 1];
     uint32_t p_idx;
     uint32_t p_sh;
 
     __device__ __forceinline__ explicit FastMul1LaneWin(int lane) {
-        if constexpr (K2 == 8) {
-            idx_k8[0] = lane;
-            idx_k8[1] = (lane == 0) ? 31 : (lane - 1);
+        if constexpr (K2 == 4) {
+            const int hi = lane >> 1;
+            idx2[0] = hi;
+            idx2[1] = (hi == 0) ? 15 : (hi - 1);
+            p_idx = 0;
+            p_sh = (lane & 1) ? 0u : 16u;
+        } else if constexpr (K2 == 8) {
+            idx2[0] = lane;
+            idx2[1] = (lane == 0) ? 31 : (lane - 1);
             p_idx = 0;
             p_sh = 0;
         } else {
@@ -53,7 +60,7 @@ struct FastMul1LaneWin {
     }
 
     __device__ __forceinline__ int idx(int j) const {
-        if constexpr (K2 == 8) return idx_k8[j];
+        if constexpr (K2 == 4 || K2 == 8) return idx2[j];
         else return (int) ((p_idx >> (8 * j)) & 0xffu);
     }
 
@@ -69,7 +76,11 @@ struct FastMul1LaneWin {
     }
 
     __device__ __forceinline__ void states(const uint32_t (&w)[NW], uint32_t (&st)[8]) const {
-        if constexpr (K2 == 8) {
+        if constexpr (K2 == 4) {
+            const uint32_t v = __funnelshift_r(w[0], w[1], (int) p_sh);
+#pragma unroll
+            for (int i = 0; i < 8; ++i) st[i] = ext16(v, 14 - 2 * i);
+        } else if constexpr (K2 == 8) {
             const uint32_t v0 = __funnelshift_r(w[0], w[1], 16);
             st[0] = ext16(v0, 12);
             st[1] = ext16(v0, 8);
@@ -331,7 +342,7 @@ __device__ __forceinline__ void mul1_bands_wide(
     }
 }
 
-// Fused band-pair / single-band cp.async.cg mul1 kernel for K2 in {6, 7, 8}.
+// Fused band-pair / single-band cp.async.cg mul1 kernel for K2 in {4, 5, 6, 7, 8}.
 // Preloads stage 0 of the first active group ahead of pdl_wait(); keeps RowsArgs free of __restrict__ so PDL
 // ordering passes with 0 allowlist entries.  Retains SMEM weights across multi-chunk passes when b1 - b0 == 1.
 template<int K2, int NWARP, int NBANDS>
